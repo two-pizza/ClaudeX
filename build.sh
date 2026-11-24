@@ -23,6 +23,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key>     <string>ClaudeX</string>
     <key>CFBundleIdentifier</key>      <string>me.andrey.$NAME</string>
     <key>CFBundleExecutable</key>      <string>$NAME</string>
+    <key>CFBundleIconFile</key>        <string>ClaudeX</string>
     <key>CFBundlePackageType</key>     <string>APPL</string>
     <key>CFBundleShortVersionString</key> <string>${VERSION}</string>
     <key>CFBundleVersion</key>         <string>${BUILD_NUMBER}</string>
@@ -32,6 +33,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+
+cp "$ROOT/Resources/ClaudeX.icns" "$APP/Contents/Resources/"
 
 echo "==> Компиляция"
 swiftc -O -whole-module-optimization \
