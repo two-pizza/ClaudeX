@@ -49,8 +49,7 @@ The menu bar app runs on macOS 13 or later; the build with the desktop widget ne
 
 1. Download `ClaudeX-<version>-menubar.zip` from the [latest release](https://github.com/two-pizza/ClaudeX/releases/latest).
 2. Unzip it and move `ClaudeX.app` to Applications.
-3. Open the app. macOS blocks it the first time, because the build is not notarized by Apple.
-4. Go to **System Settings → Privacy & Security**, scroll down and click **Open Anyway**.
+3. Open the app. The build is signed with Developer ID and notarized by Apple, so macOS opens it without extra steps.
 
 The download is the menu bar app only; the desktop widget needs Xcode (see below).
 
