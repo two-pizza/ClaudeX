@@ -403,4 +403,22 @@ final class RefreshCoordinatorTests: XCTestCase {
         refresh(c, codex: false)
         XCTAssertEqual(calls["claude"], 2)
     }
+
+    func testProviderSuccessFiresOnlyForThatProvidersAnswer() {
+        let c = make()
+        var fresh: [String] = []
+        c.onProviderSuccess = { id, usage in
+            XCTAssertEqual(usage.id, id)
+            fresh.append(id)
+        }
+        refresh(c, .launch)
+        finish("codex", success("codex"))          // Codex answers first, Claude still in flight
+        XCTAssertEqual(fresh, ["codex"])
+        finish("claude", .failure(.http(500)))
+        XCTAssertEqual(fresh, ["codex"])           // a failure proves nothing
+        clock.addTimeInterval(600)
+        refresh(c, .timer)
+        finish("claude", success("claude"))
+        XCTAssertEqual(fresh, ["codex", "claude"])
+    }
 }

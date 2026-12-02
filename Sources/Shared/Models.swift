@@ -54,16 +54,17 @@ enum IgnoredWindows {
         }
     }
 
-    /// Drops keys that no longer name a window. Only a provider whose rows
-    /// come from a full limits[] answer can confirm that: the fallback
-    /// windows and snapshots from older versions say nothing about models.
-    static func prune(_ keys: Set<String>, snapshot: CombinedSnapshot) -> Set<String> {
-        keys.filter { key in
-            guard key.split(separator: "|", omittingEmptySubsequences: false).count == 4 else { return false }
-            let providerID = String(key.prefix { $0 != "|" })
-            guard let provider = snapshot.providers.first(where: { $0.id == providerID }),
-                  provider.rows.contains(where: { $0.kind != nil }) else { return true }
-            return provider.rows.contains { matches(key, provider: providerID, row: $0) }
+    /// Drops this provider's keys that no longer name a window. Call it only
+    /// with a provider's fresh successful answer, and only a full limits[]
+    /// answer (rows with a kind) confirms anything: the fallback windows say
+    /// nothing about models. Other providers' keys are left alone.
+    static func prune(_ keys: Set<String>, freshAnswer provider: ProviderUsage) -> Set<String> {
+        guard provider.rows.contains(where: { $0.kind != nil }) else { return keys }
+        return keys.filter { key in
+            let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 4 else { return false }
+            guard parts[0] == provider.id else { return true }
+            return provider.rows.contains { matches(key, provider: provider.id, row: $0) }
         }
     }
 }

@@ -64,10 +64,10 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setIgnoredWindows(_ keys: Set<String>) {
         UserDefaults.standard.set(keys.sorted(), forKey: Defaults.ignored)
     }
-    private func pruneIgnoredWindows() {
+    private func pruneIgnoredWindows(freshAnswer provider: ProviderUsage) {
         let stored = ignoredWindows
         guard !stored.isEmpty else { return }
-        let kept = IgnoredWindows.prune(stored, snapshot: snapshot)
+        let kept = IgnoredWindows.prune(stored, freshAnswer: provider)
         if kept != stored { setIgnoredWindows(kept) }
     }
     private static let ignoreItemTag = 7301
@@ -87,10 +87,10 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.updatePanel()
             self?.restartTimer()
         }
-        coordinator.onSnapshotChange = { [weak self] in
-            self?.pruneIgnoredWindows()
-            self?.publishToWidget()
+        coordinator.onProviderSuccess = { [weak self] _, usage in
+            self?.pruneIgnoredWindows(freshAnswer: usage)
         }
+        coordinator.onSnapshotChange = { [weak self] in self?.publishToWidget() }
         statusItem.button?.imagePosition = .imageLeading
         statusItem.menu = buildMenu()
         statusItem.menu?.delegate = self
@@ -415,7 +415,10 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for row in provider.rows {
                 guard let key = IgnoredWindows.key(provider: provider.id, row: row) else { continue }
                 let isIgnored = provider.isIgnored(row, ignored)
-                let title = isIgnored ? "Stop ignoring \(row.title)" : "Ignore \(row.title) until reset"
+                // Two exhausted windows of one model read the same; name the window.
+                let twin = provider.rows.filter { $0.title == row.title && $0.isExhaustedModelWindow }.count > 1
+                let name = twin ? "\(row.title) (\(row.isSession ? "session" : "weekly"))" : row.title
+                let title = isIgnored ? "Stop ignoring \(name)" : "Ignore \(name) until reset"
                 let item = NSMenuItem(title: title, action: #selector(toggleIgnored(_:)), keyEquivalent: "")
                 item.target = self
                 item.tag = Self.ignoreItemTag

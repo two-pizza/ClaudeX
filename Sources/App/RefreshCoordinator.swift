@@ -84,6 +84,8 @@ final class RefreshCoordinator {
 
     var onChange: (() -> Void)?
     var onSnapshotChange: (() -> Void)?
+    /// A successful answer of one provider - the only proof its numbers are current.
+    var onProviderSuccess: ((String, ProviderUsage) -> Void)?
 
     init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init,
          cachedPayload: SharedStore.Payload? = nil,
@@ -261,6 +263,7 @@ final class RefreshCoordinator {
             log("\(id): next request allowed after \(eligible)")
         }
         lastCompleted = date
+        if case .success = result, let usage = state.usage { onProviderSuccess?(id, usage) }
         onChange?()
         onSnapshotChange?()
     }

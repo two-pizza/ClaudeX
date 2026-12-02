@@ -53,7 +53,7 @@ final class IgnoredWindowsTests: XCTestCase {
         // 100% -> 100% with a reset a week later: the old key must not hide it.
         let nextWeek = snapshot([shared("All models", 81), fable(100, resets: friday.addingTimeInterval(7 * 86400))])
         XCTAssertEqual(MenuBarSummary.make(snapshot: nextWeek, mode: .mostUsed, ring: .all, ignored: [fableKey]).ringPercent, 100)
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: nextWeek), [])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], freshAnswer: nextWeek.providers[0]), [])
         // Seconds of drift in the reset time are the same cycle.
         let drift = snapshot([shared("All models", 81), fable(100, resets: friday.addingTimeInterval(1))])
         XCTAssertEqual(MenuBarSummary.make(snapshot: drift, mode: .mostUsed, ring: .all, ignored: [fableKey]).ringPercent, 81)
@@ -76,26 +76,45 @@ final class IgnoredWindowsTests: XCTestCase {
         XCTAssertFalse(IgnoredWindows.matches(key, provider: "claude", row: fable(100, resets: friday)))
     }
 
+    private func claude(_ rows: [UsageRow]) -> ProviderUsage {
+        ProviderUsage(id: "claude", title: "Claude", plan: "", rows: rows, credits: nil)
+    }
+
     func testPruneDropsAfterResetOrDisappearanceInFullAnswer() {
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: andrey), [fableKey])
-        let reset = snapshot([shared("All models", 81), fable(0, resets: friday.addingTimeInterval(7 * 86400))])
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: reset), [])
-        let gone = snapshot([shared("All models", 81)])
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: gone), [])
-        XCTAssertEqual(IgnoredWindows.prune(["garbage"], snapshot: andrey), [])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], freshAnswer: andrey.providers[0]), [fableKey])
+        let reset = claude([shared("All models", 81), fable(0, resets: friday.addingTimeInterval(7 * 86400))])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], freshAnswer: reset), [])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], freshAnswer: claude([shared("All models", 81)])), [])
+        XCTAssertEqual(IgnoredWindows.prune(["garbage"], freshAnswer: andrey.providers[0]), [])
+    }
+
+    func testPruneTouchesOnlyTheAnsweringProvider() {
+        // Codex answers first: Claude's key stays whatever Codex says.
+        let codex = ProviderUsage(id: "codex", title: "Codex", plan: "", rows: [
+            UsageRow(title: "Weekly", percent: 2, resetsAt: nil, isSession: false, isActive: true,
+                     kind: "weekly", isShared: true)], credits: nil)
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], freshAnswer: codex), [fableKey])
     }
 
     func testPruneKeepsKeyWithoutAFullAnswer() {
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: CombinedSnapshot(providers: [], fetchedAt: Date())), [fableKey])
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: snapshot([])), [fableKey])
-        // Snapshot cached by 1.3.2: no kind, no model.
-        let old = snapshot([UsageRow(title: "Current session", percent: 19, resetsAt: nil, isSession: true, isActive: true),
-                            UsageRow(title: "Fable", percent: 100, resetsAt: friday, isSession: false, isActive: true)])
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: old), [fableKey])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], freshAnswer: claude([])), [fableKey])
         // Fresh fallback fiveHour/sevenDay: shared windows, no kind.
-        let fallback = snapshot([UsageRow(title: "All models", percent: 81, resetsAt: nil, isSession: false,
-                                          isActive: true, isShared: true)])
-        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: fallback), [fableKey])
+        let fallback = claude([UsageRow(title: "All models", percent: 81, resetsAt: nil, isSession: false,
+                                        isActive: true, isShared: true)])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], freshAnswer: fallback), [fableKey])
+    }
+
+    func testCodexSharedWindowAtLimitWinsInBothModes() {
+        let codex = ProviderUsage(id: "codex", title: "Codex", plan: "", rows: [
+            UsageRow(title: "Current session", percent: 19, resetsAt: nil, isSession: true, isActive: true, isShared: true),
+            UsageRow(title: "Weekly", percent: 100, resetsAt: nil, isSession: false, isActive: true, isShared: true)
+        ], credits: nil)
+        let snap = CombinedSnapshot(providers: [codex], fetchedAt: Date())
+        for mode in MenuBarWindow.allCases {
+            let s = MenuBarSummary.make(snapshot: snap, mode: mode, ring: .codex)
+            XCTAssertEqual(s.parts, ["100%"], "\(mode)")
+            XCTAssertEqual(s.ringPercent, 100, "\(mode)")
+        }
     }
 
     func testSharedWindowAtLimitWinsEvenWhenSessionPreferred() {

@@ -249,6 +249,6 @@ enum CodexProvider {
         let title = CodexWindowName.title(seconds: seconds)
         return UsageRow(title: title, percent: percent,
                         resetsAt: window.resetAt.map { Date(timeIntervalSince1970: $0) },
-                        isSession: isSession, isActive: true)
+                        isSession: isSession, isActive: true, isShared: true)
     }
 }
