@@ -89,7 +89,9 @@ enum ClaudeProvider {
                                  resetsAt: DateParsing.iso(limit.resetsAt),
                                  isSession: limit.group == "session",
                                  isActive: limit.isActive ?? false,
-                                 model: limit.scope?.model?.displayName))
+                                 model: limit.scope?.model?.displayName,
+                                 kind: limit.kind,
+                                 isShared: isShared(limit)))
         }
 
         // Fallback: the server returned windows but did not assemble limits[].
@@ -97,12 +99,12 @@ enum ClaudeProvider {
             if let window = response.fiveHour, let percent = window.utilization {
                 rows.append(UsageRow(title: "Current session", percent: percent,
                                      resetsAt: DateParsing.iso(window.resetsAt),
-                                     isSession: true, isActive: true))
+                                     isSession: true, isActive: true, isShared: true))
             }
             if let window = response.sevenDay, let percent = window.utilization {
                 rows.append(UsageRow(title: "All models", percent: percent,
                                      resetsAt: DateParsing.iso(window.resetsAt),
-                                     isSession: false, isActive: true))
+                                     isSession: false, isActive: true, isShared: true))
             }
         }
 
@@ -111,6 +113,14 @@ enum ClaudeProvider {
 
         return ProviderUsage(id: "claude", title: "Claude", plan: plan,
                              rows: rows, credits: creditsLine(response.extraUsage))
+    }
+
+    /// Only the windows known to stop every model; a scoped window or an
+    /// unknown kind never gets the priority of a shared one.
+    private static func isShared(_ limit: Response.Limit) -> Bool? {
+        guard limit.scope?.model == nil, limit.scope?.surface == nil,
+              ["session", "weekly_all"].contains(limit.kind) else { return nil }
+        return true
     }
 
     private static func title(for limit: Response.Limit) -> String {

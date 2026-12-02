@@ -2,19 +2,26 @@ import XCTest
 @testable import ClaudeXPolicy
 
 final class IgnoredWindowsTests: XCTestCase {
-    private func row(_ title: String, _ percent: Double, session: Bool = false, model: String? = nil) -> UsageRow {
-        UsageRow(title: title, percent: percent, resetsAt: nil, isSession: session, isActive: true, model: model)
+    private let friday = Date(timeIntervalSince1970: 1_796_403_599)   // a weekly reset
+    private func shared(_ title: String, _ percent: Double, session: Bool = false, kind: String? = nil) -> UsageRow {
+        UsageRow(title: title, percent: percent, resetsAt: nil, isSession: session, isActive: true,
+                 kind: kind ?? (session ? "session" : "weekly_all"), isShared: true)
+    }
+    private func fable(_ percent: Double, resets: Date?, kind: String? = "weekly_model") -> UsageRow {
+        UsageRow(title: "Fable", percent: percent, resetsAt: resets, isSession: false, isActive: true,
+                 model: "Fable", kind: kind)
     }
     private func snapshot(_ claude: [UsageRow], codex: [UsageRow]? = nil) -> CombinedSnapshot {
         var providers = [ProviderUsage(id: "claude", title: "Claude", plan: "", rows: claude, credits: nil)]
         if let codex { providers.append(ProviderUsage(id: "codex", title: "Codex", plan: "", rows: codex, credits: nil)) }
         return CombinedSnapshot(providers: providers, fetchedAt: Date())
     }
-    private let fable = IgnoredWindows.key(provider: "claude", model: "Fable")
+    private var fableKey: String { IgnoredWindows.key(provider: "claude", row: fable(100, resets: friday))! }
     // The screenshot of 2026-12-02: Fable at its limit, other models still work.
     private var andrey: CombinedSnapshot {
-        snapshot([row("Current session", 19, session: true), row("All models", 81),
-                  row("Fable", 100, model: "Fable")], codex: [row("Weekly", 2)])
+        snapshot([shared("Current session", 19, session: true), shared("All models", 81),
+                  fable(100, resets: friday)],
+                 codex: [UsageRow(title: "Weekly", percent: 2, resetsAt: nil, isSession: false, isActive: true)])
     }
 
     func testWithoutIgnoreTheExhaustedModelColoursTheRing() {
@@ -24,58 +31,106 @@ final class IgnoredWindowsTests: XCTestCase {
     }
 
     func testIgnoredModelFallsBackToNextWindow() {
-        let most = MenuBarSummary.make(snapshot: andrey, mode: .mostUsed, ring: .all, ignored: [fable])
+        let most = MenuBarSummary.make(snapshot: andrey, mode: .mostUsed, ring: .all, ignored: [fableKey])
         XCTAssertEqual(most.parts, ["81%", "2%"])
         XCTAssertEqual(most.ringPercent, 81)
         XCTAssertTrue(most.toolTip.contains("All models 81% (shown) · Fable 100% (ignored)"))
-        let session = MenuBarSummary.make(snapshot: andrey, mode: .sessionPreferred, ring: .claude, ignored: [fable])
+        let session = MenuBarSummary.make(snapshot: andrey, mode: .sessionPreferred, ring: .claude, ignored: [fableKey])
         XCTAssertEqual(session.parts, ["19%", "2%"])
         XCTAssertEqual(session.ringPercent, 19)
     }
 
     func testOnlyExhaustedModelWindowsCanBeIgnored() {
-        XCTAssertTrue(row("Fable", 100, model: "Fable").isExhaustedModelWindow)
-        XCTAssertFalse(row("Fable", 99.6, model: "Fable").isExhaustedModelWindow)   // shows 100%, still answers
-        XCTAssertFalse(row("All models", 100).isExhaustedModelWindow)
-        XCTAssertFalse(row("Current session", 100, session: true).isExhaustedModelWindow)
-        let below = snapshot([row("All models", 50), row("Fable", 99.6, model: "Fable")])
-        XCTAssertEqual(MenuBarSummary.make(snapshot: below, mode: .mostUsed, ring: .all, ignored: [fable]).ringPercent, 99.6)
+        XCTAssertNotNil(IgnoredWindows.key(provider: "claude", row: fable(100, resets: friday)))
+        XCTAssertNil(IgnoredWindows.key(provider: "claude", row: fable(99.6, resets: friday)))   // shows 100%, still answers
+        XCTAssertNil(IgnoredWindows.key(provider: "claude", row: shared("All models", 100)))
+        XCTAssertNil(IgnoredWindows.key(provider: "claude", row: shared("Current session", 100, session: true)))
+        let below = snapshot([shared("All models", 50), fable(99.6, resets: friday)])
+        XCTAssertEqual(MenuBarSummary.make(snapshot: below, mode: .mostUsed, ring: .all, ignored: [fableKey]).ringPercent, 99.6)
+    }
+
+    func testNewCycleAtLimitWarnsAgain() {
+        // 100% -> 100% with a reset a week later: the old key must not hide it.
+        let nextWeek = snapshot([shared("All models", 81), fable(100, resets: friday.addingTimeInterval(7 * 86400))])
+        XCTAssertEqual(MenuBarSummary.make(snapshot: nextWeek, mode: .mostUsed, ring: .all, ignored: [fableKey]).ringPercent, 100)
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: nextWeek), [])
+        // Seconds of drift in the reset time are the same cycle.
+        let drift = snapshot([shared("All models", 81), fable(100, resets: friday.addingTimeInterval(1))])
+        XCTAssertEqual(MenuBarSummary.make(snapshot: drift, mode: .mostUsed, ring: .all, ignored: [fableKey]).ringPercent, 81)
+    }
+
+    func testTwoExhaustedWindowsOfOneModelAreSeparate() {
+        let weekly = fable(100, resets: friday)
+        let session = UsageRow(title: "Fable", percent: 100, resetsAt: friday.addingTimeInterval(-3 * 86400),
+                               isSession: true, isActive: true, model: "Fable", kind: "session")
+        let snap = snapshot([shared("All models", 60), weekly, session])
+        let s = MenuBarSummary.make(snapshot: snap, mode: .mostUsed, ring: .all, ignored: [fableKey])
+        XCTAssertEqual(s.ringPercent, 100)   // the session window of Fable still shows
+        XCTAssertTrue(s.toolTip.contains("Fable 100% (ignored) · Fable 100% (shown)"))
+    }
+
+    func testNoResetTimeFallsBackToPercent() {
+        let key = IgnoredWindows.key(provider: "claude", row: fable(100, resets: nil))!
+        XCTAssertTrue(IgnoredWindows.matches(key, provider: "claude", row: fable(100, resets: nil)))
+        XCTAssertFalse(IgnoredWindows.matches(key, provider: "claude", row: fable(40, resets: nil)))
+        XCTAssertFalse(IgnoredWindows.matches(key, provider: "claude", row: fable(100, resets: friday)))
+    }
+
+    func testPruneDropsAfterResetOrDisappearanceInFullAnswer() {
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: andrey), [fableKey])
+        let reset = snapshot([shared("All models", 81), fable(0, resets: friday.addingTimeInterval(7 * 86400))])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: reset), [])
+        let gone = snapshot([shared("All models", 81)])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: gone), [])
+        XCTAssertEqual(IgnoredWindows.prune(["garbage"], snapshot: andrey), [])
+    }
+
+    func testPruneKeepsKeyWithoutAFullAnswer() {
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: CombinedSnapshot(providers: [], fetchedAt: Date())), [fableKey])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: snapshot([])), [fableKey])
+        // Snapshot cached by 1.3.2: no kind, no model.
+        let old = snapshot([UsageRow(title: "Current session", percent: 19, resetsAt: nil, isSession: true, isActive: true),
+                            UsageRow(title: "Fable", percent: 100, resetsAt: friday, isSession: false, isActive: true)])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: old), [fableKey])
+        // Fresh fallback fiveHour/sevenDay: shared windows, no kind.
+        let fallback = snapshot([UsageRow(title: "All models", percent: 81, resetsAt: nil, isSession: false,
+                                          isActive: true, isShared: true)])
+        XCTAssertEqual(IgnoredWindows.prune([fableKey], snapshot: fallback), [fableKey])
     }
 
     func testSharedWindowAtLimitWinsEvenWhenSessionPreferred() {
-        let blocked = snapshot([row("Current session", 19, session: true), row("All models", 100),
-                                row("Fable", 100, model: "Fable")])
-        let s = MenuBarSummary.make(snapshot: blocked, mode: .sessionPreferred, ring: .all, ignored: [fable])
+        let blocked = snapshot([shared("Current session", 19, session: true), shared("All models", 100),
+                                fable(100, resets: friday)])
+        let s = MenuBarSummary.make(snapshot: blocked, mode: .sessionPreferred, ring: .all, ignored: [fableKey])
         XCTAssertEqual(s.parts, ["100%"])
         XCTAssertEqual(s.ringPercent, 100)
     }
 
-    func testPruneKeepsWhileExhaustedAndDropsAfterReset() {
-        XCTAssertEqual(IgnoredWindows.prune([fable], snapshot: andrey), [fable])
-        let reset = snapshot([row("All models", 81), row("Fable", 0, model: "Fable")])
-        XCTAssertEqual(IgnoredWindows.prune([fable], snapshot: reset), [])
-        let gone = snapshot([row("All models", 81)])
-        XCTAssertEqual(IgnoredWindows.prune([fable], snapshot: gone), [])
-        XCTAssertEqual(IgnoredWindows.prune(["garbage"], snapshot: andrey), [])
-    }
-
-    func testPruneKeepsKeyWhenProviderHasNoData() {
-        let empty = CombinedSnapshot(providers: [], fetchedAt: Date())
-        XCTAssertEqual(IgnoredWindows.prune([fable], snapshot: empty), [fable])
-        XCTAssertEqual(IgnoredWindows.prune([fable], snapshot: snapshot([])), [fable])
+    func testOnlyKnownSharedWindowsBeatTheSession() {
+        // An old cached row, a surface window and an unknown kind are not shared.
+        let rows = [
+            UsageRow(title: "Fable", percent: 100, resetsAt: friday, isSession: false, isActive: true),
+            UsageRow(title: "Claude Code", percent: 100, resetsAt: nil, isSession: false, isActive: true, kind: "weekly_surface"),
+            UsageRow(title: "Something New", percent: 100, resetsAt: nil, isSession: false, isActive: true, kind: "new_kind"),
+        ]
+        let snap = snapshot([shared("Current session", 19, session: true)] + rows)
+        XCTAssertEqual(MenuBarSummary.make(snapshot: snap, mode: .sessionPreferred, ring: .all).ringPercent, 19)
+        XCTAssertEqual(MenuBarSummary.make(snapshot: snap, mode: .mostUsed, ring: .all).ringPercent, 100)
     }
 
     func testPanelNotesIgnoredWindow() {
-        let items = UsagePanelContent.make(snapshot: andrey, errors: [:], statuses: [:], now: Date(), ignored: [fable])
+        let items = UsagePanelContent.make(snapshot: andrey, errors: [:], statuses: [:], now: Date(), ignored: [fableKey])
         XCTAssertTrue(items.contains(.note("Fable ignored in menu bar until reset")))
         XCTAssertFalse(UsagePanelContent.make(snapshot: andrey, errors: [:], statuses: [:], now: Date())
             .contains(.note("Fable ignored in menu bar until reset")))
     }
 
-    func testOldSnapshotWithoutModelStillDecodes() throws {
+    func testOldSnapshotWithoutNewFieldsStillDecodes() throws {
         let json = #"{"title":"Fable","percent":100,"isSession":false,"isActive":true}"#
         let decoded = try JSONDecoder().decode(UsageRow.self, from: Data(json.utf8))
         XCTAssertNil(decoded.model)
+        XCTAssertNil(decoded.kind)
+        XCTAssertNil(decoded.isShared)
         XCTAssertFalse(decoded.isExhaustedModelWindow)
     }
 }

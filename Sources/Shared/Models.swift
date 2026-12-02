@@ -9,9 +9,15 @@ struct UsageRow: Codable, Hashable {
     /// weekly windows an absolute one ("resets Fri 19:00").
     let isSession: Bool
     let isActive: Bool
-    /// The model this window limits ("Fable"), nil for a shared window such
-    /// as the session or All models. Optional so older snapshots still decode.
+    /// The model this window limits ("Fable"), nil otherwise. Optional
+    /// fields below keep snapshots written by older versions decodable.
     var model: String? = nil
+    /// The server's limit kind; set only for rows from the full limits[]
+    /// list, so its presence means "this answer lists every window".
+    var kind: String? = nil
+    /// A window that stops every model: the plain session or All models.
+    /// nil for model and surface windows, unknown kinds and old snapshots.
+    var isShared: Bool? = nil
 
     /// A model window at its limit: other models still work, so the user
     /// may take it out of the menu bar until it resets. Raw value, not the
@@ -20,20 +26,44 @@ struct UsageRow: Codable, Hashable {
 }
 
 /// Model windows the user took out of the menu bar until they reset.
-/// Keys are "provider|model"; a key lives only while that window stays at
-/// its limit, so the next cycle warns again.
+/// A key names one window in one cycle: provider, kind, model and the reset
+/// time, so the next cycle warns again even if it is at 100% from the start.
 enum IgnoredWindows {
-    static func key(provider: String, model: String) -> String { "\(provider)|\(model)" }
+    /// Reset times move by seconds between answers; a new cycle moves by days.
+    static let sameCycleTolerance: TimeInterval = 3600
 
-    /// Drops keys whose window reset (below 100%) or disappeared. A provider
-    /// with no data at all keeps its keys: nothing confirms a reset yet.
+    static func key(provider: String, row: UsageRow) -> String? {
+        guard let model = row.model, row.isExhaustedModelWindow else { return nil }
+        let reset = row.resetsAt.map { String(Int($0.timeIntervalSince1970)) } ?? "-"
+        return [provider, row.kind ?? "-", model, reset].joined(separator: "|")
+    }
+
+    /// Whether a stored key still names this row: same window, same cycle,
+    /// still at its limit. Without a reset time only the percent decides.
+    static func matches(_ key: String, provider: String, row: UsageRow) -> Bool {
+        guard let model = row.model, row.isExhaustedModelWindow else { return false }
+        let parts = key.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, parts[0] == provider, parts[1] == (row.kind ?? "-"),
+              parts[2] == model else { return false }
+        switch (parts[3], row.resetsAt) {
+        case ("-", nil): return true
+        case (let stored, let resetsAt?):
+            guard let seconds = Double(stored) else { return false }
+            return abs(resetsAt.timeIntervalSince1970 - seconds) < sameCycleTolerance
+        default: return false
+        }
+    }
+
+    /// Drops keys that no longer name a window. Only a provider whose rows
+    /// come from a full limits[] answer can confirm that: the fallback
+    /// windows and snapshots from older versions say nothing about models.
     static func prune(_ keys: Set<String>, snapshot: CombinedSnapshot) -> Set<String> {
         keys.filter { key in
-            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { return false }
-            guard let provider = snapshot.providers.first(where: { $0.id == parts[0] }),
-                  !provider.rows.isEmpty else { return true }
-            return provider.rows.contains { $0.model == parts[1] && $0.isExhaustedModelWindow }
+            guard key.split(separator: "|", omittingEmptySubsequences: false).count == 4 else { return false }
+            let providerID = String(key.prefix { $0 != "|" })
+            guard let provider = snapshot.providers.first(where: { $0.id == providerID }),
+                  provider.rows.contains(where: { $0.kind != nil }) else { return true }
+            return provider.rows.contains { matches(key, provider: providerID, row: $0) }
         }
     }
 }
@@ -69,17 +99,16 @@ enum RingSource: String, CaseIterable {
 
 extension ProviderUsage {
     func isIgnored(_ row: UsageRow, _ ignored: Set<String>) -> Bool {
-        guard let model = row.model, row.isExhaustedModelWindow else { return false }
-        return ignored.contains(IgnoredWindows.key(provider: id, model: model))
+        ignored.contains { IgnoredWindows.matches($0, provider: id, row: row) }
     }
 
     /// The window shown for this provider; nil when there are no windows (no data).
-    /// Ignored model windows are skipped. A shared window at its limit blocks
-    /// every model, so it wins over the session preference.
+    /// Ignored model windows are skipped. A known shared window at its limit
+    /// blocks every model, so it wins over the session preference.
     func shownRow(_ mode: MenuBarWindow, ignoring ignored: Set<String> = []) -> UsageRow? {
         let busiest = { (rows: [UsageRow]) in rows.max { $0.percent < $1.percent } }
         let counted = rows.filter { !isIgnored($0, ignored) }
-        if let blocked = busiest(counted.filter { $0.model == nil && $0.percent >= 100 }) {
+        if let blocked = busiest(counted.filter { $0.isShared == true && $0.percent >= 100 }) {
             return blocked
         }
         if mode == .sessionPreferred, let session = busiest(counted.filter(\.isSession)) {
