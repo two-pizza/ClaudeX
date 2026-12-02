@@ -12,7 +12,8 @@ enum UsagePanelElement: Equatable {
 
 enum UsagePanelContent {
     static func make(snapshot: CombinedSnapshot, errors: [String: String],
-                     statuses: [String: RefreshStatus], now: Date) -> [UsagePanelElement] {
+                     statuses: [String: RefreshStatus], now: Date,
+                     ignored: Set<String> = []) -> [UsagePanelElement] {
         var items: [UsagePanelElement] = []
         for id in RefreshCoordinator.providerIDs {
             let provider = snapshot.providers.first { $0.id == id }
@@ -23,6 +24,9 @@ enum UsagePanelContent {
                 // Credits are kept in the snapshot but not shown: the panel stays
                 // limited to the windows that can stop you.
                 items.append(contentsOf: provider.rows.map { .row($0) })
+                for row in provider.rows where provider.isIgnored(row, ignored) {
+                    items.append(.note("\(row.title) ignored in menu bar until reset"))
+                }
                 if errors[id] != nil {
                     let when = provider.fetchedAt.map { relativeStamp($0, now: now) } ?? "earlier"
                     items.append(.warning("Stale · last update \(when)"))

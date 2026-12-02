@@ -21,9 +21,9 @@ final class UsageMenuView: NSView {
     private var elements: [Element] = []
 
     func render(snapshot: CombinedSnapshot, errors: [String: String],
-                statuses: [String: RefreshStatus]) {
+                statuses: [String: RefreshStatus], ignored: Set<String> = []) {
         apply(UsagePanelContent.make(snapshot: snapshot, errors: errors,
-                                    statuses: statuses, now: Date()))
+                                    statuses: statuses, now: Date(), ignored: ignored))
     }
 
     private func apply(_ items: [Element]) {

@@ -9,6 +9,33 @@ struct UsageRow: Codable, Hashable {
     /// weekly windows an absolute one ("resets Fri 19:00").
     let isSession: Bool
     let isActive: Bool
+    /// The model this window limits ("Fable"), nil for a shared window such
+    /// as the session or All models. Optional so older snapshots still decode.
+    var model: String? = nil
+
+    /// A model window at its limit: other models still work, so the user
+    /// may take it out of the menu bar until it resets. Raw value, not the
+    /// rounded one - 99.6% shows as 100% but still answers.
+    var isExhaustedModelWindow: Bool { model != nil && percent >= 100 }
+}
+
+/// Model windows the user took out of the menu bar until they reset.
+/// Keys are "provider|model"; a key lives only while that window stays at
+/// its limit, so the next cycle warns again.
+enum IgnoredWindows {
+    static func key(provider: String, model: String) -> String { "\(provider)|\(model)" }
+
+    /// Drops keys whose window reset (below 100%) or disappeared. A provider
+    /// with no data at all keeps its keys: nothing confirms a reset yet.
+    static func prune(_ keys: Set<String>, snapshot: CombinedSnapshot) -> Set<String> {
+        keys.filter { key in
+            let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return false }
+            guard let provider = snapshot.providers.first(where: { $0.id == parts[0] }),
+                  !provider.rows.isEmpty else { return true }
+            return provider.rows.contains { $0.model == parts[1] && $0.isExhaustedModelWindow }
+        }
+    }
 }
 
 /// Usage of one provider (Claude or Codex) as shown in the panel.
@@ -41,13 +68,24 @@ enum RingSource: String, CaseIterable {
 }
 
 extension ProviderUsage {
+    func isIgnored(_ row: UsageRow, _ ignored: Set<String>) -> Bool {
+        guard let model = row.model, row.isExhaustedModelWindow else { return false }
+        return ignored.contains(IgnoredWindows.key(provider: id, model: model))
+    }
+
     /// The window shown for this provider; nil when there are no windows (no data).
-    func shownRow(_ mode: MenuBarWindow) -> UsageRow? {
+    /// Ignored model windows are skipped. A shared window at its limit blocks
+    /// every model, so it wins over the session preference.
+    func shownRow(_ mode: MenuBarWindow, ignoring ignored: Set<String> = []) -> UsageRow? {
         let busiest = { (rows: [UsageRow]) in rows.max { $0.percent < $1.percent } }
-        if mode == .sessionPreferred, let session = busiest(rows.filter(\.isSession)) {
+        let counted = rows.filter { !isIgnored($0, ignored) }
+        if let blocked = busiest(counted.filter { $0.model == nil && $0.percent >= 100 }) {
+            return blocked
+        }
+        if mode == .sessionPreferred, let session = busiest(counted.filter(\.isSession)) {
             return session
         }
-        return busiest(rows)
+        return busiest(counted)
     }
 }
 
@@ -61,16 +99,18 @@ struct MenuBarSummary: Equatable {
     /// Every window of every provider, the shown one marked.
     let toolTip: String
 
-    static func make(snapshot: CombinedSnapshot, mode: MenuBarWindow, ring: RingSource) -> MenuBarSummary {
+    static func make(snapshot: CombinedSnapshot, mode: MenuBarWindow, ring: RingSource,
+                     ignored: Set<String> = []) -> MenuBarSummary {
         let providers = snapshot.providers
         let parts = providers.map { provider in
-            provider.shownRow(mode).map { String(format: "%.0f%%", $0.percent) } ?? "—"
+            provider.shownRow(mode, ignoring: ignored).map { String(format: "%.0f%%", $0.percent) } ?? "—"
         }
         let lines = providers.map { provider -> String in
             guard !provider.rows.isEmpty else { return "\(provider.title): no data" }
-            let shown = provider.shownRow(mode)
+            let shown = provider.shownRow(mode, ignoring: ignored)
             let windows = provider.rows.map { row in
-                "\(row.title) " + String(format: "%.0f%%", row.percent) + (row == shown ? " (shown)" : "")
+                "\(row.title) " + String(format: "%.0f%%", row.percent)
+                    + (row == shown ? " (shown)" : provider.isIgnored(row, ignored) ? " (ignored)" : "")
             }.joined(separator: " · ")
             let noSession = mode == .sessionPreferred && !provider.rows.contains(where: \.isSession)
             return "\(provider.title): \(windows)" + (noSession ? " - no session window" : "")
@@ -78,7 +118,7 @@ struct MenuBarSummary: Equatable {
         // A ring source whose provider is hidden or missing falls back to all.
         let selected = providers.filter { ring == .all || $0.id == ring.rawValue }
         let ringProviders = selected.isEmpty ? providers : selected
-        let ringPercent = ringProviders.compactMap { $0.shownRow(mode)?.percent }.max()
+        let ringPercent = ringProviders.compactMap { $0.shownRow(mode, ignoring: ignored)?.percent }.max()
         return MenuBarSummary(ringPercent: ringPercent, parts: parts,
                               toolTip: lines.joined(separator: "\n"))
     }

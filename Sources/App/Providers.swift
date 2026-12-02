@@ -88,7 +88,8 @@ enum ClaudeProvider {
                                  percent: limit.percent,
                                  resetsAt: DateParsing.iso(limit.resetsAt),
                                  isSession: limit.group == "session",
-                                 isActive: limit.isActive ?? false))
+                                 isActive: limit.isActive ?? false,
+                                 model: limit.scope?.model?.displayName))
         }
 
         // Fallback: the server returned windows but did not assemble limits[].

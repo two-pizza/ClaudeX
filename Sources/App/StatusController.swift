@@ -41,6 +41,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let lastUpdateCheck = "lastUpdateCheck"
         static let menuBarWindow = "menuBarWindow"
         static let ringSource = "ringSource"
+        static let ignored = "ignoredModelWindows"
     }
 
     private var refreshInterval: TimeInterval {
@@ -54,6 +55,16 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var ringSource: RingSource {
         UserDefaults.standard.string(forKey: Defaults.ringSource).flatMap(RingSource.init) ?? .all
     }
+    /// Model windows taken out of the menu bar. Read through prune, so a
+    /// window that reset is dropped the first time fresh numbers show it.
+    private var ignoredWindows: Set<String> {
+        let stored = Set(UserDefaults.standard.stringArray(forKey: Defaults.ignored) ?? [])
+        guard !stored.isEmpty else { return [] }
+        let kept = IgnoredWindows.prune(stored, snapshot: snapshot)
+        if kept != stored { UserDefaults.standard.set(kept.sorted(), forKey: Defaults.ignored) }
+        return kept
+    }
+    private static let ignoreItemTag = 7301
     private var showCodex: Bool {
         guard CodexProvider.isInstalled else { return false }
         return UserDefaults.standard.object(forKey: Defaults.codex) as? Bool ?? true
@@ -155,7 +166,8 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             state = ButtonState(percent: nil, title: errors.isEmpty ? "" : " —",
                                 toolTip: details, appearance: appearance)
         } else {
-            let summary = MenuBarSummary.make(snapshot: snapshot, mode: menuBarWindow, ring: ringSource)
+            let summary = MenuBarSummary.make(snapshot: snapshot, mode: menuBarWindow, ring: ringSource,
+                                             ignored: ignoredWindows)
             state = ButtonState(percent: summary.ringPercent,
                                 title: isCompact ? "" : " " + summary.parts.joined(separator: " · "),
                                 toolTip: summary.toolTip + (details.isEmpty ? "" : "\n" + details),
@@ -345,6 +357,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuWillOpen(_ menu: NSMenu) {
         updatePanel()
+        updateIgnoreItems(in: menu)
         refresh(.menu)
         intervalSummaryItem?.title = RefreshCoordinator.intervalSummary(
             selected: refreshInterval, showCodex: showCodex)
@@ -372,7 +385,30 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updatePanel() {
-        panel.render(snapshot: snapshot, errors: errors, statuses: coordinator.statuses)
+        panel.render(snapshot: snapshot, errors: errors, statuses: coordinator.statuses,
+                     ignored: ignoredWindows)
+    }
+
+    /// One item per model window at its limit, right under the panel:
+    /// "Ignore Fable until reset", or "Stop ignoring Fable" once chosen.
+    /// Shared windows never get one - at 100% they stop every model.
+    private func updateIgnoreItems(in menu: NSMenu) {
+        menu.items.filter { $0.tag == Self.ignoreItemTag }.forEach(menu.removeItem)
+        let ignored = ignoredWindows
+        var index = 1   // after the panel
+        for provider in snapshot.providers {
+            for row in provider.rows where row.isExhaustedModelWindow {
+                guard let model = row.model else { continue }
+                let key = IgnoredWindows.key(provider: provider.id, model: model)
+                let title = ignored.contains(key) ? "Stop ignoring \(row.title)" : "Ignore \(row.title) until reset"
+                let item = NSMenuItem(title: title, action: #selector(toggleIgnored(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = Self.ignoreItemTag
+                item.representedObject = key
+                menu.insertItem(item, at: index)
+                index += 1
+            }
+        }
     }
 
     // MARK: Actions
@@ -397,6 +433,15 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let raw = sender.representedObject as? String, RingSource(rawValue: raw) != nil else { return }
         UserDefaults.standard.set(raw, forKey: Defaults.ringSource)
         updateStatusButton()
+    }
+
+    @objc private func toggleIgnored(_ sender: NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        var ignored = ignoredWindows
+        if ignored.contains(key) { ignored.remove(key) } else { ignored.insert(key) }
+        UserDefaults.standard.set(ignored.sorted(), forKey: Defaults.ignored)
+        updateStatusButton()   // no fetch: only the choice of window changed
+        updatePanel()
     }
 
     @objc private func toggleCompact() {
