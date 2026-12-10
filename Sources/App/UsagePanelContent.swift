@@ -24,8 +24,11 @@ enum UsagePanelContent {
                 // Credits are kept in the snapshot but not shown: the panel stays
                 // limited to the windows that can stop you.
                 items.append(contentsOf: provider.rows.map { .row($0) })
-                for row in provider.rows where provider.isIgnored(row, ignored) {
+                for row in provider.rows where row.isExhaustedModelWindow && provider.isIgnored(row, ignored) {
                     items.append(.note("\(row.title) ignored in menu bar until reset"))
+                }
+                if provider.isLeftOutOfRing(ignored) {
+                    items.append(.note("\(provider.title) left out of the ring until reset"))
                 }
                 if errors[id] != nil {
                     let when = provider.fetchedAt.map { relativeStamp($0, now: now) } ?? "earlier"

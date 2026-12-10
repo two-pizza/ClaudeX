@@ -224,10 +224,10 @@ enum CodexProvider {
         var rows: [UsageRow] = []
 
         if let window = response.rateLimit?.primaryWindow, let percent = window.usedPercent {
-            rows.append(row(window: window, percent: percent))
+            rows.append(row(window: window, percent: percent, kind: "primary"))
         }
         if let window = response.rateLimit?.secondaryWindow, let percent = window.usedPercent {
-            rows.append(row(window: window, percent: percent))
+            rows.append(row(window: window, percent: percent, kind: "secondary"))
         }
 
         let plan = (response.planType ?? "").isEmpty ? "ChatGPT" : response.planType!.capitalized
@@ -243,12 +243,14 @@ enum CodexProvider {
         return String(format: "Credits: %.2f left", balance)
     }
 
-    private static func row(window: Response.Window, percent: Double) -> UsageRow {
+    /// kind marks a full answer, so a fresh Codex response may prune its
+    /// ignore keys; both Codex windows stop Codex as a whole.
+    private static func row(window: Response.Window, percent: Double, kind: String) -> UsageRow {
         let seconds = window.limitWindowSeconds ?? 0
         let isSession = CodexWindowName.isSession(seconds: seconds)
         let title = CodexWindowName.title(seconds: seconds)
         return UsageRow(title: title, percent: percent,
                         resetsAt: window.resetAt.map { Date(timeIntervalSince1970: $0) },
-                        isSession: isSession, isActive: true, isShared: true)
+                        isSession: isSession, isActive: true, kind: kind, isShared: true)
     }
 }

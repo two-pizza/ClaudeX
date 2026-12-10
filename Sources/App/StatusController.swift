@@ -412,7 +412,20 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ignored = ignoredWindows
         var index = 1   // panelItem is always first in the root menu
         for provider in snapshot.providers {
-            for row in provider.rows {
+            // A provider at a shared limit: one item takes it out of the ring.
+            let blocked = provider.rows.filter(\.isExhaustedSharedWindow)
+            let blockedKeys = blocked.compactMap { IgnoredWindows.key(provider: provider.id, row: $0) }
+            if !blockedKeys.isEmpty {
+                let isOut = provider.isLeftOutOfRing(ignored)
+                let title = isOut ? "Stop ignoring \(provider.title)" : "Ignore \(provider.title) until reset"
+                let item = NSMenuItem(title: title, action: #selector(toggleIgnored(_:)), keyEquivalent: "")
+                item.target = self
+                item.tag = Self.ignoreItemTag
+                item.representedObject = IgnoreAction(provider: provider.id, keys: blockedKeys, ignore: !isOut)
+                menu.insertItem(item, at: index)
+                index += 1
+            }
+            for row in provider.rows where row.isExhaustedModelWindow {
                 guard let key = IgnoredWindows.key(provider: provider.id, row: row) else { continue }
                 let isIgnored = provider.isIgnored(row, ignored)
                 // Two exhausted windows of one model read the same; name the window.
@@ -422,7 +435,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let item = NSMenuItem(title: title, action: #selector(toggleIgnored(_:)), keyEquivalent: "")
                 item.target = self
                 item.tag = Self.ignoreItemTag
-                item.representedObject = IgnoreAction(provider: provider.id, key: key, ignore: !isIgnored)
+                item.representedObject = IgnoreAction(provider: provider.id, keys: [key], ignore: !isIgnored)
                 menu.insertItem(item, at: index)
                 index += 1
             }
@@ -454,9 +467,9 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private final class IgnoreAction: NSObject {
-        let provider: String, key: String, ignore: Bool
-        init(provider: String, key: String, ignore: Bool) {
-            self.provider = provider; self.key = key; self.ignore = ignore
+        let provider: String, keys: [String], ignore: Bool
+        init(provider: String, keys: [String], ignore: Bool) {
+            self.provider = provider; self.keys = keys; self.ignore = ignore
         }
     }
 
@@ -464,15 +477,20 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// window named by the item is still at its limit in the same cycle.
     @objc private func toggleIgnored(_ sender: NSMenuItem) {
         guard let action = sender.representedObject as? IgnoreAction,
-              let provider = snapshot.providers.first(where: { $0.id == action.provider }),
-              let row = provider.rows.first(where: {
-                  IgnoredWindows.matches(action.key, provider: action.provider, row: $0) })
+              let provider = snapshot.providers.first(where: { $0.id == action.provider })
         else { return }
+        // Every window the item named must still be at its limit in that cycle.
+        let rows = action.keys.compactMap { key in
+            provider.rows.first { IgnoredWindows.matches(key, provider: action.provider, row: $0) }
+        }
+        guard action.ignore ? rows.count == action.keys.count : !rows.isEmpty else { return }
         var ignored = ignoredWindows
         if action.ignore {
-            ignored.insert(action.key)
+            ignored.formUnion(action.keys)
         } else {
-            ignored = ignored.filter { !IgnoredWindows.matches($0, provider: action.provider, row: row) }
+            ignored = ignored.filter { key in
+                !rows.contains { IgnoredWindows.matches(key, provider: action.provider, row: $0) }
+            }
         }
         setIgnoredWindows(ignored)
         updateStatusButton()   // no fetch: only the choice of window changed

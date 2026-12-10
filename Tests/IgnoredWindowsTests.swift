@@ -40,11 +40,18 @@ final class IgnoredWindowsTests: XCTestCase {
         XCTAssertEqual(session.ringPercent, 19)
     }
 
-    func testOnlyExhaustedModelWindowsCanBeIgnored() {
+    func testOnlyExhaustedWindowsCanBeIgnored() {
         XCTAssertNotNil(IgnoredWindows.key(provider: "claude", row: fable(100, resets: friday)))
         XCTAssertNil(IgnoredWindows.key(provider: "claude", row: fable(99.6, resets: friday)))   // shows 100%, still answers
-        XCTAssertNil(IgnoredWindows.key(provider: "claude", row: shared("All models", 100)))
-        XCTAssertNil(IgnoredWindows.key(provider: "claude", row: shared("Current session", 100, session: true)))
+        XCTAssertNil(IgnoredWindows.key(provider: "claude", row: shared("All models", 99.6)))
+        // A shared window at its limit takes the provider out of the ring,
+        // but never hides it inside its own number.
+        let allKey = IgnoredWindows.key(provider: "claude", row: shared("All models", 100))!
+        let stopped = snapshot([shared("Current session", 19, session: true), shared("All models", 100)],
+                               codex: [UsageRow(title: "Weekly", percent: 2, resetsAt: nil, isSession: false, isActive: true)])
+        let s = MenuBarSummary.make(snapshot: stopped, mode: .sessionPreferred, ring: .all, ignored: [allKey])
+        XCTAssertEqual(s.parts, ["100%", "2%"])
+        XCTAssertEqual(s.ringPercent, 2)
         let below = snapshot([shared("All models", 50), fable(99.6, resets: friday)])
         XCTAssertEqual(MenuBarSummary.make(snapshot: below, mode: .mostUsed, ring: .all, ignored: [fableKey]).ringPercent, 99.6)
     }
@@ -151,5 +158,55 @@ final class IgnoredWindowsTests: XCTestCase {
         XCTAssertNil(decoded.kind)
         XCTAssertNil(decoded.isShared)
         XCTAssertFalse(decoded.isExhaustedModelWindow)
+    }
+
+    // 2026-12-10: Codex session at 100% hid Claude's state behind a red ring.
+    private func codexRow(_ title: String, _ percent: Double, session: Bool, resets: Date?) -> UsageRow {
+        UsageRow(title: title, percent: percent, resetsAt: resets, isSession: session, isActive: true,
+                 kind: session ? "primary" : "secondary", isShared: true)
+    }
+    private var codexOut: CombinedSnapshot {
+        CombinedSnapshot(providers: [
+            claude([shared("All models", 23), fable(38, resets: friday)]),
+            ProviderUsage(id: "codex", title: "Codex", plan: "", rows: [
+                codexRow("Current session", 100, session: true, resets: friday),
+                codexRow("Weekly", 91, session: false, resets: friday.addingTimeInterval(2 * 86400))], credits: nil)
+        ], fetchedAt: Date())
+    }
+    private var codexKey: String { IgnoredWindows.key(provider: "codex", row: codexOut.providers[1].rows[0])! }
+
+    func testExhaustedProviderCanLeaveTheRing() {
+        let before = MenuBarSummary.make(snapshot: codexOut, mode: .mostUsed, ring: .all)
+        XCTAssertEqual(before.ringPercent, 100)
+        let after = MenuBarSummary.make(snapshot: codexOut, mode: .mostUsed, ring: .all, ignored: [codexKey])
+        XCTAssertEqual(after.ringPercent, 38)                 // Claude's state again
+        XCTAssertEqual(after.parts, ["38%", "100%"])          // Codex's own number stays true
+        XCTAssertTrue(after.toolTip.contains("Codex: Current session 100% (shown) · Weekly 91% - left out of the ring"))
+        // Ring = Codex with Codex left out falls back to the others.
+        XCTAssertEqual(MenuBarSummary.make(snapshot: codexOut, mode: .mostUsed, ring: .codex, ignored: [codexKey]).ringPercent, 38)
+    }
+
+    func testProviderReturnsWhenAnotherSharedWindowHitsTheLimit() {
+        var snap = codexOut
+        let codex = ProviderUsage(id: "codex", title: "Codex", plan: "", rows: [
+            codexRow("Current session", 100, session: true, resets: friday),
+            codexRow("Weekly", 100, session: false, resets: friday.addingTimeInterval(2 * 86400))], credits: nil)
+        snap = CombinedSnapshot(providers: [snap.providers[0], codex], fetchedAt: Date())
+        XCTAssertFalse(codex.isLeftOutOfRing([codexKey]))
+        XCTAssertEqual(MenuBarSummary.make(snapshot: snap, mode: .mostUsed, ring: .all, ignored: [codexKey]).ringPercent, 100)
+    }
+
+    func testProviderKeyClearsAfterReset() {
+        let reset = ProviderUsage(id: "codex", title: "Codex", plan: "", rows: [
+            codexRow("Current session", 4, session: true, resets: friday.addingTimeInterval(5 * 3600)),
+            codexRow("Weekly", 91, session: false, resets: friday.addingTimeInterval(2 * 86400))], credits: nil)
+        XCTAssertEqual(IgnoredWindows.prune([codexKey, fableKey], freshAnswer: reset), [fableKey])
+        XCTAssertEqual(IgnoredWindows.prune([codexKey], freshAnswer: codexOut.providers[1]), [codexKey])
+    }
+
+    func testPanelNotesProviderLeftOut() {
+        let items = UsagePanelContent.make(snapshot: codexOut, errors: [:], statuses: [:], now: Date(), ignored: [codexKey])
+        XCTAssertTrue(items.contains(.note("Codex left out of the ring until reset")))
+        XCTAssertFalse(items.contains(.note("Current session ignored in menu bar until reset")))
     }
 }

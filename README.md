@@ -123,6 +123,7 @@ Keychain item it reads. The widget extension is sandboxed, as macOS requires.
 | Item | |
 |---|---|
 | **Ignore Fable until reset** | appears when a single-model limit (e.g. Fable) reaches 100%: the ring and the number then use the next window, while the panel still shows the model at 100%. Cleared automatically once that limit resets; **Stop ignoring Fable** undoes it. Shared limits (session, All models) at 100% block every model and are never hidden |
+| **Ignore Codex until reset** | appears when a provider is stopped by a shared limit at 100% (Codex session or weekly, Claude session or All models): the provider leaves the ring, so the ring shows the other one again. Its own number still reads 100%. Cleared automatically once that limit resets; **Stop ignoring Codex** undoes it |
 | **Refresh now** (⌘R) | refresh eligible providers; a rate-limit pause is shown in the panel |
 | **Update Available: X…** | appears only when a newer release is out |
 | **Settings ▸ Refresh every** | 1 / 2 / 5 / 15 minutes (default 2); Claude minimum 5 minutes |
