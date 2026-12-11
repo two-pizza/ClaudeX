@@ -99,12 +99,14 @@ enum ClaudeProvider {
             if let window = response.fiveHour, let percent = window.utilization {
                 rows.append(UsageRow(title: "Current session", percent: percent,
                                      resetsAt: DateParsing.iso(window.resetsAt),
-                                     isSession: true, isActive: true, isShared: true))
+                                     isSession: true, isActive: true,
+                                     kind: "session", isShared: true))
             }
             if let window = response.sevenDay, let percent = window.utilization {
                 rows.append(UsageRow(title: "All models", percent: percent,
                                      resetsAt: DateParsing.iso(window.resetsAt),
-                                     isSession: false, isActive: true, isShared: true))
+                                     isSession: false, isActive: true,
+                                     kind: "weekly_all", isShared: true))
             }
         }
 

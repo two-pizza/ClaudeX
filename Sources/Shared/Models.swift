@@ -233,6 +233,13 @@ struct CombinedSnapshot: Codable, Hashable {
 
     var headlinePercent: Double { providers.map(\.hottestPercent).max() ?? 0 }
 
+    /// Leaving a provider out of the ring makes sense only while another
+    /// provider stays in it with a number; otherwise the ring reads "no data".
+    func canLeaveRing(_ id: String, mode: MenuBarWindow, ignored: Set<String>) -> Bool {
+        providers.contains { $0.id != id && !$0.isLeftOutOfRing(ignored)
+            && $0.shownRow(mode, ignoring: ignored) != nil }
+    }
+
     /// Time of the newest successful fetch - what the "Updated" line means.
     /// A provider whose own fetch failed is marked stale separately, so a
     /// fresh Claude next to a stale Codex reads correctly on both counts.

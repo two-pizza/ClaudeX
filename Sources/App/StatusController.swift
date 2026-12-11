@@ -404,9 +404,10 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                      ignored: ignoredWindows)
     }
 
-    /// One item per model window at its limit, right under the panel:
-    /// "Ignore Fable until reset", or "Stop ignoring Fable" once chosen.
-    /// Shared windows never get one - at 100% they stop every model.
+    /// Items right under the panel. A provider at a shared limit gets one
+    /// that takes it out of the ring ("Ignore Codex until reset"), offered
+    /// only while another provider stays in the ring. Each model window at
+    /// its limit gets "Ignore Fable until reset". Chosen ones read "Stop ignoring ...".
     private func updateIgnoreItems(in menu: NSMenu) {
         menu.items.filter { $0.tag == Self.ignoreItemTag }.forEach(menu.removeItem)
         let ignored = ignoredWindows
@@ -415,13 +416,15 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // A provider at a shared limit: one item takes it out of the ring.
             let blocked = provider.rows.filter(\.isExhaustedSharedWindow)
             let blockedKeys = blocked.compactMap { IgnoredWindows.key(provider: provider.id, row: $0) }
-            if !blockedKeys.isEmpty {
-                let isOut = provider.isLeftOutOfRing(ignored)
+            let isOut = provider.isLeftOutOfRing(ignored)
+            if !blockedKeys.isEmpty,
+               isOut || snapshot.canLeaveRing(provider.id, mode: menuBarWindow, ignored: ignored) {
                 let title = isOut ? "Stop ignoring \(provider.title)" : "Ignore \(provider.title) until reset"
                 let item = NSMenuItem(title: title, action: #selector(toggleIgnored(_:)), keyEquivalent: "")
                 item.target = self
                 item.tag = Self.ignoreItemTag
-                item.representedObject = IgnoreAction(provider: provider.id, keys: blockedKeys, ignore: !isOut)
+                item.representedObject = IgnoreAction(provider: provider.id, keys: blockedKeys,
+                                                      ignore: !isOut, wholeProvider: true)
                 menu.insertItem(item, at: index)
                 index += 1
             }
@@ -435,7 +438,8 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let item = NSMenuItem(title: title, action: #selector(toggleIgnored(_:)), keyEquivalent: "")
                 item.target = self
                 item.tag = Self.ignoreItemTag
-                item.representedObject = IgnoreAction(provider: provider.id, keys: [key], ignore: !isIgnored)
+                item.representedObject = IgnoreAction(provider: provider.id, keys: [key],
+                                                      ignore: !isIgnored, wholeProvider: false)
                 menu.insertItem(item, at: index)
                 index += 1
             }
@@ -467,9 +471,10 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private final class IgnoreAction: NSObject {
-        let provider: String, keys: [String], ignore: Bool
-        init(provider: String, keys: [String], ignore: Bool) {
+        let provider: String, keys: [String], ignore: Bool, wholeProvider: Bool
+        init(provider: String, keys: [String], ignore: Bool, wholeProvider: Bool) {
             self.provider = provider; self.keys = keys; self.ignore = ignore
+            self.wholeProvider = wholeProvider
         }
     }
 
@@ -485,7 +490,12 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard action.ignore ? rows.count == action.keys.count : !rows.isEmpty else { return }
         var ignored = ignoredWindows
-        if action.ignore {
+        if action.ignore && action.wholeProvider {
+            // Another shared window may have hit its limit while the menu was
+            // open: take every one at its limit now, or the provider stays in.
+            ignored.formUnion(provider.rows.filter(\.isExhaustedSharedWindow)
+                .compactMap { IgnoredWindows.key(provider: action.provider, row: $0) })
+        } else if action.ignore {
             ignored.formUnion(action.keys)
         } else {
             ignored = ignored.filter { key in

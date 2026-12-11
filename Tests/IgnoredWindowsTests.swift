@@ -186,6 +186,19 @@ final class IgnoredWindowsTests: XCTestCase {
         XCTAssertEqual(MenuBarSummary.make(snapshot: codexOut, mode: .mostUsed, ring: .codex, ignored: [codexKey]).ringPercent, 38)
     }
 
+    func testProviderLeavesTheRingOnlyWhileAnotherStaysIn() {
+        XCTAssertTrue(codexOut.canLeaveRing("codex", mode: .mostUsed, ignored: []))
+        // Codex alone: leaving would empty the ring.
+        let alone = CombinedSnapshot(providers: [codexOut.providers[1]], fetchedAt: Date())
+        XCTAssertFalse(alone.canLeaveRing("codex", mode: .mostUsed, ignored: []))
+        // Claude already out: Codex cannot leave too.
+        let claudeOut = ProviderUsage(id: "claude", title: "Claude", plan: "",
+                                      rows: [shared("Current session", 100, session: true, kind: "session")], credits: nil)
+        let both = CombinedSnapshot(providers: [claudeOut, codexOut.providers[1]], fetchedAt: Date())
+        let claudeKey = IgnoredWindows.key(provider: "claude", row: claudeOut.rows[0])!
+        XCTAssertFalse(both.canLeaveRing("codex", mode: .mostUsed, ignored: [claudeKey]))
+    }
+
     func testProviderReturnsWhenAnotherSharedWindowHitsTheLimit() {
         var snap = codexOut
         let codex = ProviderUsage(id: "codex", title: "Codex", plan: "", rows: [
