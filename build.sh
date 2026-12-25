@@ -1,5 +1,7 @@
 #!/bin/bash
 # Сборка ClaudeX.app. С флагом --install кладёт готовый бандл в ~/Applications и перезапускает.
+# Установленную сборку Xcode с виджетом --install заменяет только вместе с --replace-widget:
+# здесь виджет не собирается.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -10,6 +12,22 @@ BUILD_NUMBER="$(sed -n 's/^ *CURRENT_PROJECT_VERSION: *"\([^"]*\)".*/\1/p' "$ROO
 VERSION="${VERSION:-0.0.0}"; BUILD_NUMBER="${BUILD_NUMBER:-1}"
 APP="$ROOT/build/$NAME.app"
 INSTALL_DIR="$HOME/Applications"
+INSTALLED="$INSTALL_DIR/$NAME.app"
+
+INSTALL=0; REPLACE_WIDGET=0
+for arg in "$@"; do
+    case "$arg" in
+        --install)        INSTALL=1 ;;
+        --replace-widget) REPLACE_WIDGET=1 ;;
+        *) echo "Неизвестный параметр: $arg" >&2; exit 2 ;;
+    esac
+done
+if [ "$INSTALL" = 1 ] && [ "$REPLACE_WIDGET" = 0 ] \
+   && [ -d "$INSTALLED/Contents/PlugIns/ClaudeXWidget.appex" ]; then
+    echo "В $INSTALLED стоит сборка с виджетом, а build.sh собирает приложение без него." >&2
+    echo "Заменить всё равно: ./build.sh --install --replace-widget" >&2
+    exit 1
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -54,16 +72,33 @@ else
     codesign --force --sign - --identifier "me.andrey.$NAME" "$APP"
 fi
 
-if [ "${1:-}" = "--install" ]; then
+if [ "$INSTALL" = 1 ]; then
     echo "==> Установка в $INSTALL_DIR"
     mkdir -p "$INSTALL_DIR"
+    # Копируем рядом до остановки приложения: сбой копирования не трогает установленное.
+    STAGED="$INSTALL_DIR/.$NAME.app.new"
+    PREVIOUS="$INSTALL_DIR/.$NAME.app.old"
+    # Замена прервалась на полпути в прошлый раз: прежнее приложение - единственное.
+    if [ ! -e "$INSTALLED" ] && [ -e "$PREVIOUS" ]; then mv "$PREVIOUS" "$INSTALLED"; fi
+    rm -rf "$STAGED" "$PREVIOUS"
+    trap 'rm -rf "$STAGED"' EXIT
+    cp -R "$APP" "$STAGED"
     pkill -x "$NAME" 2>/dev/null || true
     # Ждём фактического завершения: иначе open ловит -600 на ещё живом процессе.
     for _ in $(seq 1 30); do pgrep -x "$NAME" >/dev/null || break; sleep 0.1; done
-    rm -rf "${INSTALL_DIR:?}/$NAME.app"
-    cp -R "$APP" "$INSTALL_DIR/"
-    open "$INSTALL_DIR/$NAME.app"
-    echo "==> Запущено из $INSTALL_DIR/$NAME.app"
+    if pgrep -x "$NAME" >/dev/null; then
+        echo "$NAME не завершился - установленная копия не изменена." >&2
+        exit 1
+    fi
+    if [ -e "$INSTALLED" ]; then mv "$INSTALLED" "$PREVIOUS"; fi
+    if ! mv "$STAGED" "$INSTALLED"; then
+        if [ -e "$PREVIOUS" ]; then mv "$PREVIOUS" "$INSTALLED"; fi
+        echo "Не удалось заменить $INSTALLED - прежняя копия возвращена." >&2
+        exit 1
+    fi
+    rm -rf "$PREVIOUS"
+    open "$INSTALLED"
+    echo "==> Запущено из $INSTALLED"
 else
     echo "==> Собрано: $APP"
     echo "    Запуск: open '$APP'   |   Установка: ./build.sh --install"
