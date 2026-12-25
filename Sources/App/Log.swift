@@ -19,12 +19,24 @@ enum Log {
     static func write(_ message: String) {
         let line = "[\(stamp.string(from: Date()))] \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
+        append(data, to: url)
+    }
+
+    /// Файл больше maxSize становится ClaudeX.log.1 (прежний .1 удаляется).
+    static func append(_ data: Data, to url: URL, maxSize: UInt64 = 1_000_000) {
         if let handle = try? FileHandle(forWritingTo: url) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: url)
+            let size = (try? handle.seekToEnd()) ?? 0
+            if size < maxSize {
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+                return
+            }
+            try? handle.close()
+            let previous = url.appendingPathExtension("1")
+            try? FileManager.default.removeItem(at: previous)
+            // Не переименовался - очищаем: предел важнее старых строк.
+            try? FileManager.default.moveItem(at: url, to: previous)
         }
+        try? data.write(to: url)
     }
 }
