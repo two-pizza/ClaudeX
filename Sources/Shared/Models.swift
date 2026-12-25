@@ -96,6 +96,21 @@ struct ProviderUsage: Codable, Hashable {
     var hottestPercent: Double { rows.map(\.percent).max() ?? 0 }
 }
 
+/// How close a window is to its limit. The one place for the thresholds:
+/// the panel's bars and the menu bar ring colour by the same levels.
+enum UsageLevel: Int, Comparable {
+    case normal, warning, critical
+
+    init(percent: Double) {
+        switch percent {
+        case 90...:   self = .critical
+        case 75..<90: self = .warning
+        default:      self = .normal
+        }
+    }
+    static func < (a: UsageLevel, b: UsageLevel) -> Bool { a.rawValue < b.rawValue }
+}
+
 /// Which window stands for a provider in the menu bar.
 enum MenuBarWindow: String, CaseIterable {
     /// The busiest window - the one closest to its limit.
@@ -143,6 +158,10 @@ extension ProviderUsage {
 struct MenuBarSummary: Equatable {
     /// nil: no data for the ring's providers - a gray empty ring.
     let ringPercent: Double?
+    /// The ring's colour. Its length follows the shown window, but a shared
+    /// window close to its limit raises the colour even when it is not shown:
+    /// a 31% session must not hide a weekly limit at 78%.
+    let ringLevel: UsageLevel
     /// One number per provider, "—" where a provider has no windows.
     let parts: [String]
     /// Every window of every provider, the shown one marked.
@@ -154,25 +173,32 @@ struct MenuBarSummary: Equatable {
         let parts = providers.map { provider in
             provider.shownRow(mode, ignoring: ignored).map { String(format: "%.0f%%", $0.percent) } ?? "—"
         }
-        let lines = providers.map { provider -> String in
-            guard !provider.rows.isEmpty else { return "\(provider.title): no data" }
-            let shown = provider.shownRow(mode, ignoring: ignored)
-            let windows = provider.rows.map { row in
-                "\(row.title) " + String(format: "%.0f%%", row.percent)
-                    + (row == shown ? " (shown)"
-                       : row.isExhaustedModelWindow && provider.isIgnored(row, ignored) ? " (ignored)" : "")
-            }.joined(separator: " · ")
-                + (provider.isLeftOutOfRing(ignored) ? " - left out of the ring" : "")
-            let noSession = mode == .sessionPreferred && !provider.rows.contains(where: \.isSession)
-            return "\(provider.title): \(windows)" + (noSession ? " - no session window" : "")
-        }
         // A ring source whose provider is hidden or missing falls back to all;
         // providers left out of the ring until reset never count.
         let counted = providers.filter { !$0.isLeftOutOfRing(ignored) }
         let selected = counted.filter { ring == .all || $0.id == ring.rawValue }
         let ringProviders = selected.isEmpty ? counted : selected
         let ringPercent = ringProviders.compactMap { $0.shownRow(mode, ignoring: ignored)?.percent }.max()
-        return MenuBarSummary(ringPercent: ringPercent, parts: parts,
+        let shownLevel = UsageLevel(percent: ringPercent ?? 0)
+        // Model windows do not count here: other models still work.
+        let sharedPercent = ringProviders.flatMap(\.rows).filter { $0.isShared == true }.map(\.percent).max()
+        let ringLevel = max(shownLevel, UsageLevel(percent: sharedPercent ?? 0))
+
+        let lines = providers.map { provider -> String in
+            guard !provider.rows.isEmpty else { return "\(provider.title): no data" }
+            let shown = provider.shownRow(mode, ignoring: ignored)
+            let windows = provider.rows.map { row in
+                "\(row.title) " + String(format: "%.0f%%", row.percent)
+                    + (row == shown ? " (shown)"
+                       : row.isExhaustedModelWindow && provider.isIgnored(row, ignored) ? " (ignored)"
+                       : ringLevel > shownLevel && row.isShared == true && UsageLevel(percent: row.percent) == ringLevel
+                         && ringProviders.contains(where: { $0.id == provider.id }) ? " (ring color)" : "")
+            }.joined(separator: " · ")
+                + (provider.isLeftOutOfRing(ignored) ? " - left out of the ring" : "")
+            let noSession = mode == .sessionPreferred && !provider.rows.contains(where: \.isSession)
+            return "\(provider.title): \(windows)" + (noSession ? " - no session window" : "")
+        }
+        return MenuBarSummary(ringPercent: ringPercent, ringLevel: ringLevel, parts: parts,
                               toolTip: lines.joined(separator: "\n"))
     }
 }

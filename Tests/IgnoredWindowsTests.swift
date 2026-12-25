@@ -40,6 +40,51 @@ final class IgnoredWindowsTests: XCTestCase {
         XCTAssertEqual(session.ringPercent, 19)
     }
 
+    // 2026-12-25: a 31% Codex session kept the ring blue over a 78% weekly limit.
+    func testHiddenSharedWindowRaisesTheRingColour() {
+        let snap = snapshot([shared("All models", 42), fable(95, resets: friday)],
+                            codex: [shared("Current session", 31, session: true), shared("Weekly", 78)])
+        let s = MenuBarSummary.make(snapshot: snap, mode: .sessionPreferred, ring: .codex)
+        XCTAssertEqual(s.ringPercent, 31)
+        XCTAssertEqual(s.ringLevel, .warning)
+        XCTAssertTrue(s.toolTip.contains("Current session 31% (shown) · Weekly 78% (ring color)"))
+        // The colour follows the ring's own providers only.
+        let calm = snapshot([shared("Current session", 10, session: true), shared("All models", 42)],
+                            codex: snap.providers[1].rows)
+        XCTAssertEqual(MenuBarSummary.make(snapshot: calm, mode: .sessionPreferred, ring: .claude).ringLevel, .normal)
+        XCTAssertEqual(MenuBarSummary.make(snapshot: calm, mode: .sessionPreferred, ring: .all).ringLevel, .warning)
+    }
+
+    func testRingColourWithoutDataOldSnapshotsAndMostUsed() {
+        let empty = MenuBarSummary.make(snapshot: snapshot([]), mode: .sessionPreferred, ring: .all)
+        XCTAssertNil(empty.ringPercent)
+        XCTAssertEqual(empty.ringLevel, .normal)
+        // Rows from an old snapshot do not say whether they are shared: only the shown one counts.
+        let old = [UsageRow(title: "Current session", percent: 10, resetsAt: nil, isSession: true, isActive: true),
+                   UsageRow(title: "All models", percent: 95, resetsAt: nil, isSession: false, isActive: true)]
+        XCTAssertEqual(MenuBarSummary.make(snapshot: snapshot(old), mode: .sessionPreferred, ring: .all).ringLevel, .normal)
+        // Most used already shows the busiest window: same colour as before, no mark.
+        let most = MenuBarSummary.make(snapshot: snapshot([shared("Current session", 31, session: true),
+                                                           shared("Weekly", 78)]), mode: .mostUsed, ring: .all)
+        XCTAssertEqual(most.ringPercent, 78)
+        XCTAssertEqual(most.ringLevel, .warning)
+        XCTAssertFalse(most.toolTip.contains("(ring color)"))
+    }
+
+    func testRingColourEdges() {
+        func level(_ rows: [UsageRow]) -> UsageLevel {
+            MenuBarSummary.make(snapshot: snapshot(rows), mode: .sessionPreferred, ring: .all).ringLevel
+        }
+        let idle = shared("Current session", 0, session: true)
+        XCTAssertEqual(level([idle, shared("All models", 74.9)]), .normal)
+        XCTAssertEqual(level([idle, shared("All models", 75)]), .warning)
+        XCTAssertEqual(level([idle, shared("All models", 90)]), .critical)
+        // A hidden model window does not colour the ring: other models work.
+        XCTAssertEqual(level([idle, fable(95, resets: friday)]), .normal)
+        // The shown window's own level still counts.
+        XCTAssertEqual(level([shared("Current session", 92, session: true), shared("All models", 78)]), .critical)
+    }
+
     func testOnlyExhaustedWindowsCanBeIgnored() {
         XCTAssertNotNil(IgnoredWindows.key(provider: "claude", row: fable(100, resets: friday)))
         XCTAssertNil(IgnoredWindows.key(provider: "claude", row: fable(99.6, resets: friday)))   // shows 100%, still answers
@@ -52,6 +97,8 @@ final class IgnoredWindowsTests: XCTestCase {
         let s = MenuBarSummary.make(snapshot: stopped, mode: .sessionPreferred, ring: .all, ignored: [allKey])
         XCTAssertEqual(s.parts, ["100%", "2%"])
         XCTAssertEqual(s.ringPercent, 2)
+        XCTAssertEqual(s.ringLevel, .normal)   // the left-out provider does not colour the ring either
+        XCTAssertFalse(s.toolTip.contains("(ring color)"))
         let below = snapshot([shared("All models", 50), fable(99.6, resets: friday)])
         XCTAssertEqual(MenuBarSummary.make(snapshot: below, mode: .mostUsed, ring: .all, ignored: [fableKey]).ringPercent, 99.6)
     }

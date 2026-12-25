@@ -21,7 +21,7 @@ Exactly what Claude Code's `/usage` screen shows - live in the menu bar:
 Only the windows are shown while everything works. The next scheduled refresh is in the
 tooltip over the ring.
 
-By default the menu bar shows the busiest window of each service and the ring the busiest of them all: blue below 75%, orange from 75%, red from 90%. Settings can switch the numbers to the session window and the ring to one service. The tooltip lists every window and marks the one shown.
+By default the menu bar shows the busiest window of each service and the ring the busiest of them all: blue below 75%, orange from 75%, red from 90%. Settings can switch the numbers to the session window and the ring to one service. The ring's color also warns about a shared limit (session, weekly, All models) that is not the one shown, for the services the ring covers: with a 31% session and a 78% weekly limit the ring stays at 31% but turns orange, its track included. The tooltip lists every window and marks the one shown and the one behind the color, `(ring color)`.
 
 When a provider cannot be refreshed, its last numbers stay on screen with an orange
 **Stale · last update N min ago** line and the reason, and the widget marks it `stale`.

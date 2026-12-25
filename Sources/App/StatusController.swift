@@ -159,6 +159,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private struct ButtonState: Equatable {
         var percent: Double?   // nil: no data yet, gray empty ring
+        var level: UsageLevel
         var title: String
         var toolTip: String
         var appearance: NSAppearance.Name?
@@ -172,12 +173,12 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let details = statusDetails
         let state: ButtonState
         if snapshot.providers.isEmpty {
-            state = ButtonState(percent: nil, title: errors.isEmpty ? "" : " —",
+            state = ButtonState(percent: nil, level: .normal, title: errors.isEmpty ? "" : " —",
                                 toolTip: details, appearance: appearance)
         } else {
             let summary = MenuBarSummary.make(snapshot: snapshot, mode: menuBarWindow, ring: ringSource,
                                              ignored: ignoredWindows)
-            state = ButtonState(percent: summary.ringPercent,
+            state = ButtonState(percent: summary.ringPercent, level: summary.ringLevel,
                                 title: isCompact ? "" : " " + summary.parts.joined(separator: " · "),
                                 toolTip: summary.toolTip + (details.isEmpty ? "" : "\n" + details),
                                 appearance: appearance)
@@ -187,9 +188,11 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard state != previous else { return }
         shownButton = state
 
-        if state.percent != previous?.percent || state.appearance != previous?.appearance || previous == nil {
+        if state.percent != previous?.percent || state.level != previous?.level
+            || state.appearance != previous?.appearance || previous == nil {
             if let percent = state.percent {
-                button.image = Self.ringImage(percent: percent, color: UsageMenuView.color(for: percent))
+                button.image = Self.ringImage(percent: percent, color: UsageMenuView.color(for: state.level),
+                                              tintTrack: state.level > UsageLevel(percent: percent))
             } else {
                 button.image = Self.ringImage(percent: 0, color: .tertiaryLabelColor)
             }
@@ -210,7 +213,9 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// Ring indicator: gray track plus a clockwise arc from 12 o'clock.
-    private static func ringImage(percent: Double, color: NSColor) -> NSImage {
+    /// tintTrack: the colour warns about a window that is not shown; the track
+    /// takes it too, so the warning is visible while the arc is short or empty.
+    private static func ringImage(percent: Double, color: NSColor, tintTrack: Bool = false) -> NSImage {
         let side: CGFloat = 15
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             let lineWidth: CGFloat = 2.4
@@ -220,7 +225,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let track = NSBezierPath()
             track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
             track.lineWidth = lineWidth
-            NSColor.quaternaryLabelColor.setStroke()
+            (tintTrack ? color.withAlphaComponent(0.35) : .quaternaryLabelColor).setStroke()
             track.stroke()
 
             let fraction = max(0, min(percent, 100)) / 100

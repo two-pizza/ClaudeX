@@ -120,10 +120,14 @@ final class UsageMenuView: NSView {
     // MARK: Formatting
 
     static func color(for percent: Double) -> NSColor {
-        switch percent {
-        case 90...:  return .systemRed
-        case 75..<90: return .systemOrange
-        default:     return .systemBlue
+        color(for: UsageLevel(percent: percent))
+    }
+
+    static func color(for level: UsageLevel) -> NSColor {
+        switch level {
+        case .critical: return .systemRed
+        case .warning:  return .systemOrange
+        case .normal:   return .systemBlue
         }
     }
 
