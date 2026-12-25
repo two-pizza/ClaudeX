@@ -421,4 +421,64 @@ final class RefreshCoordinatorTests: XCTestCase {
         finish("claude", success("claude"))
         XCTAssertEqual(fresh, ["codex", "claude"])
     }
+
+    func testFailedFirstAnswerKeepsThePlaceInTheMenuBar() {
+        let c = make()
+        refresh(c, .launch)
+        finish("codex", success("codex", percent: 40))
+        XCTAssertEqual(c.menuBarSnapshot.providers.map(\.id), ["codex"])   // still loading: no dash yet
+        finish("claude", .failure(.unauthorized("re-login and retry")))
+        let s = MenuBarSummary.make(snapshot: c.menuBarSnapshot, mode: .mostUsed, ring: .all)
+        XCTAssertEqual(s.parts, ["—", "40%"])
+        XCTAssertEqual(s.ringPercent, 40)
+        XCTAssertEqual(c.snapshot.providers.map(\.id), ["codex"])          // the widget's data is unchanged
+    }
+
+    func testHidingAndShowingCodexKeepsItsNumbers() {
+        let c = make()
+        refresh(c, interval: 900)
+        finish("claude", success("claude"))
+        finish("codex", success("codex", percent: 42))
+        refresh(c, .visibility, interval: 900, codex: false)
+        XCTAssertEqual(c.snapshot.providers.map(\.id), ["claude"])
+        clock.addTimeInterval(60)
+        refresh(c, .visibility, interval: 900)
+        XCTAssertEqual(c.snapshot.providers.last?.rows.first?.percent, 42)
+        XCTAssertNil(c.errors["codex"])            // within the interval the numbers are current
+        XCTAssertEqual(calls["codex"], 1)
+        // Shown again after the interval: marked until the new answer.
+        refresh(c, .visibility, interval: 900, codex: false)
+        clock.addTimeInterval(3600)
+        refresh(c, .visibility, interval: 900)
+        XCTAssertEqual(calls["codex"], 2)
+        XCTAssertEqual(c.errors["codex"], "Saved data; waiting for next refresh")
+        finish("codex", success("codex"))
+        XCTAssertNil(c.errors["codex"])
+    }
+
+    func testPauseSavedByDiagnoseIsRespectedByTheRunningApp() {
+        let app = make()
+        refresh(app, codex: false)
+        finish("claude", success("claude"))
+        clock.addTimeInterval(300)
+        let diagnose = make()
+        refresh(diagnose, .diagnostic, codex: false)
+        finish("claude", .failure(.rateLimited(retryAfter: clock.addingTimeInterval(3600))))
+        let paused = diagnose.schedule(for: "claude")
+        clock.addTimeInterval(2)
+        refresh(app, codex: false)
+        XCTAssertEqual(calls["claude"], 2)
+        XCTAssertEqual(app.schedule(for: "claude"), paused)
+        XCTAssertEqual(make().schedule(for: "claude"), paused)
+        clock.addTimeInterval(3600)
+        refresh(app, codex: false)
+        XCTAssertEqual(calls["claude"], 3)
+    }
+
+    func testAbsurdPercentDoesNotCrashTheApp() {
+        let c = make()
+        refresh(c, codex: false)
+        finish("claude", success("claude", percent: 1e30))
+        XCTAssertEqual(c.snapshot.providers.count, 1)
+    }
 }

@@ -17,8 +17,8 @@ struct UsageWidgetView: View {
             EmptyStateView(message: payload.errors.values.first ?? "No usage data")
         case .some(let payload):
             switch family {
-            case .systemSmall: SmallView(payload: payload)
-            default:           BarsView(payload: payload, showAllRows: family == .systemLarge)
+            case .systemSmall: SmallView(payload: payload, date: entry.date)
+            default:           BarsView(payload: payload, date: entry.date, showAllRows: family == .systemLarge)
             }
         }
     }
@@ -28,6 +28,7 @@ struct UsageWidgetView: View {
 
 private struct SmallView: View {
     let payload: SharedStore.Payload
+    let date: Date
 
     private var hottest: (provider: ProviderUsage, row: UsageRow)? {
         payload.snapshot.providers
@@ -44,7 +45,7 @@ private struct SmallView: View {
                     Text(hottest.provider.title)
                         .font(.caption).fontWeight(.semibold)
                     Spacer()
-                    if payload.errors[hottest.provider.id] != nil { StaleMark() }
+                    if payload.isStale(hottest.provider, at: date) { StaleMark() }
                 }
                 Spacer(minLength: 0)
                 Ring(percent: hottest.row.percent)
@@ -52,7 +53,7 @@ private struct SmallView: View {
                 Spacer(minLength: 0)
                 Text(hottest.row.title)
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                if let reset = ResetText.make(hottest.row) {
+                if let reset = ResetText.make(hottest.row, now: date) {
                     Text(reset).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
                 }
             }
@@ -70,7 +71,7 @@ private struct Ring: View {
                 .trim(from: 0, to: min(max(percent, 0), 100) / 100)
                 .stroke(UsageColor.of(percent), style: StrokeStyle(lineWidth: 9, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-            Text("\(Int(percent))%")
+            Text(PercentText.make(percent))
                 .font(.system(.title3, design: .rounded)).fontWeight(.semibold)
                 .monospacedDigit()
         }
@@ -82,6 +83,7 @@ private struct Ring: View {
 
 private struct BarsView: View {
     let payload: SharedStore.Payload
+    let date: Date
     let showAllRows: Bool
 
     /// A medium widget fits about four bars; large fits everything.
@@ -89,7 +91,8 @@ private struct BarsView: View {
         guard !showAllRows else { return payload.snapshot.providers }
         return payload.snapshot.providers.map { provider in
             ProviderUsage(id: provider.id, title: provider.title, plan: provider.plan,
-                          rows: Array(provider.rows.prefix(2)), credits: provider.credits)
+                          rows: Array(provider.rows.prefix(2)), credits: provider.credits,
+                          fetchedAt: provider.fetchedAt)
         }
     }
 
@@ -100,7 +103,7 @@ private struct BarsView: View {
                     HStack {
                         Text(provider.title).font(.caption).fontWeight(.semibold)
                         Spacer()
-                        if payload.errors[provider.id] != nil {
+                        if payload.isStale(provider, at: date) {
                             StaleMark()
                         } else {
                             Text(provider.plan).font(.caption2).foregroundStyle(.secondary)
@@ -128,7 +131,7 @@ private struct BarRow: View {
             HStack(spacing: 4) {
                 Text(row.title).font(.caption2).lineLimit(1)
                 Spacer(minLength: 4)
-                Text("\(Int(row.percent))%")
+                Text(PercentText.make(row.percent))
                     .font(.caption2).fontWeight(.medium).monospacedDigit()
                     .foregroundStyle(UsageColor.of(row.percent))
             }
@@ -151,7 +154,8 @@ private struct BarRow: View {
 
 // MARK: - Shared pieces
 
-/// The app could not refresh this provider; its numbers are from an earlier fetch.
+/// The app could not refresh this provider or is not running; its numbers are
+/// from an earlier fetch.
 private struct StaleMark: View {
     var body: some View {
         Text("stale").font(.caption2).fontWeight(.medium).foregroundStyle(.orange)

@@ -84,7 +84,7 @@ final class UsageMenuView: NSView {
     private func drawRow(_ row: UsageRow, in frame: NSRect) {
         draw(row.title, font: .systemFont(ofSize: 12, weight: row.isActive ? .medium : .regular),
              color: .labelColor, in: frame, aligned: .left, baselineFromTop: 2)
-        draw(String(format: "%.0f%%", row.percent),
+        draw(PercentText.make(row.percent),
              font: .monospacedDigitSystemFont(ofSize: 12, weight: .medium),
              color: Self.color(for: row.percent), in: frame, aligned: .right, baselineFromTop: 2)
 

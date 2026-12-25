@@ -137,4 +137,26 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertEqual(shown.count, 1)
         XCTAssertEqual(results.count, 2)
     }
+
+    func testFailedCheckStaysDueAndAFoundVersionSurvivesARestart() {
+        let suite = "ClaudeXUpdateTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let memory = UpdateMemory(defaults: defaults)
+        XCTAssertTrue(memory.isDue(at: now))
+        memory.record(.failed("offline"), at: now)
+        XCTAssertTrue(memory.isDue(at: now.addingTimeInterval(3600)))
+        let release = UpdateCheck.Release(version: "1.4.0", pageURL: URL(string: "https://github.com/x")!, downloadURL: nil)
+        memory.record(.available(release), at: now)
+        XCTAssertFalse(memory.isDue(at: now.addingTimeInterval(86399)))
+        XCTAssertTrue(memory.isDue(at: now.addingTimeInterval(86400)))
+        XCTAssertTrue(memory.isDue(at: now.addingTimeInterval(-60)))
+        let restarted = UpdateMemory(defaults: defaults)
+        restarted.record(.failed("offline"), at: now)
+        XCTAssertEqual(restarted.availableVersion(current: "1.3.5"), "1.4.0")
+        XCTAssertNil(restarted.availableVersion(current: "1.4.0"))
+        restarted.record(.upToDate(current: "1.3.5"), at: now)
+        XCTAssertNil(restarted.availableVersion(current: "1.3.5"))
+    }
 }

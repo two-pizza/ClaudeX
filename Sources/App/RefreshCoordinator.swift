@@ -102,7 +102,7 @@ final class RefreshCoordinator {
             let schedule = stored.normalized(at: date)
             let usage = cachedPayload?.snapshot.providers.first { $0.id == id }
             let cachedError = cachedPayload?.errors[id]
-                ?? (usage == nil ? nil : "Saved data; waiting for next refresh")
+                ?? (usage == nil ? nil : Self.savedDataNote)
             states[id] = State(schedule: schedule, usage: usage,
                                error: schedule.backoffStep > 0 ? "Last request was rate limited" : cachedError)
             if schedule != stored {
@@ -112,12 +112,24 @@ final class RefreshCoordinator {
         }
     }
 
+    private static let savedDataNote = "Saved data; waiting for next refresh"
     private static func key(_ id: String) -> String { "refreshSchedule.v1.\(id)" }
     private var enabledIDs: [String] { codexEnabled ? Self.providerIDs : ["claude"] }
 
     var snapshot: CombinedSnapshot {
         CombinedSnapshot(providers: enabledIDs.compactMap { states[$0]?.usage },
                          fetchedAt: lastCompleted ?? now())
+    }
+
+    /// The snapshot for the menu bar: an enabled provider that failed before
+    /// its first answer keeps its place, so the other one's number is not
+    /// taken for it. The panel and the widget name the failure themselves.
+    var menuBarSnapshot: CombinedSnapshot {
+        CombinedSnapshot(providers: enabledIDs.compactMap { id in
+            states[id]?.usage ?? states[id]?.error.map { _ in
+                ProviderUsage(id: id, title: id.capitalized, plan: "", rows: [], credits: nil)
+            }
+        }, fetchedAt: lastCompleted ?? now())
     }
 
     var errors: [String: String] {
@@ -177,15 +189,15 @@ final class RefreshCoordinator {
         self.interval = interval
         let visibilityChanged = codexEnabled != showCodex
         codexEnabled = showCodex
-        if !showCodex {
-            states["codex"]?.usage = nil
-            states["codex"]?.error = nil
-        } else if states["codex"]?.schedule.backoffStep ?? 0 > 0,
-                  states["codex"]?.error == nil {
-            states["codex"]?.error = "Last request was rate limited"
-        }
 
         let date = now()
+        for id in Self.providerIDs { adoptStoredSchedule(id) }
+        // Numbers kept while Codex was hidden are current within their interval;
+        // older ones are marked until the request below answers.
+        if visibilityChanged, showCodex, states["codex"]?.usage != nil, states["codex"]?.error == nil,
+           nextEligible("codex").map({ $0 <= date }) ?? true {
+            states["codex"]?.error = Self.savedDataNote
+        }
         // Also repair state after a clock change while this process is alive.
         // Persist the correction once; later refreshes must not move the deadline.
         for id in Self.providerIDs {
@@ -233,7 +245,7 @@ final class RefreshCoordinator {
             state.schedule.backoffStep = 0
             state.usage = usage
             state.error = nil
-            log("\(id): ok, hottest \(Int(usage.hottestPercent))%")
+            log("\(id): ok, hottest \(SafeInt.make(usage.hottestPercent))%")
         case .failure(let error):
             state.error = error.localizedDescription
             if case .rateLimited(let retryAfter) = error {
@@ -251,12 +263,6 @@ final class RefreshCoordinator {
                 log("\(id): failed - \(error.localizedDescription)")
             }
         }
-        // A response to a request started before hiding Codex updates its
-        // persisted policy, but must not bring the hidden card back.
-        if id == "codex" && !codexEnabled {
-            state.usage = nil
-            state.error = nil
-        }
         states[id] = state
         persist(id)
         if case .failure(.rateLimited) = result, let eligible = nextEligible(id) {
@@ -266,6 +272,20 @@ final class RefreshCoordinator {
         if case .success = result, let usage = state.usage { onProviderSuccess?(id, usage) }
         onChange?()
         onSnapshotChange?()
+    }
+
+    /// The app and --diagnose share the stored schedule. Taking the later dates
+    /// before every request keeps one from ignoring the other's pause.
+    private func adoptStoredSchedule(_ id: String) {
+        guard let own = states[id]?.schedule,
+              let stored = defaults.data(forKey: Self.key(id))
+                .flatMap({ try? JSONDecoder().decode(Schedule.self, from: $0) }),
+              stored != own else { return }
+        let storedIsNewer = (stored.lastStarted ?? .distantPast) > (own.lastStarted ?? .distantPast)
+        states[id]?.schedule = Schedule(
+            lastStarted: [own.lastStarted, stored.lastStarted].compactMap { $0 }.max(),
+            blockedUntil: [own.blockedUntil, stored.blockedUntil].compactMap { $0 }.max(),
+            backoffStep: storedIsNewer ? stored.backoffStep : max(own.backoffStep, stored.backoffStep))
     }
 
     private func persist(_ id: String) {

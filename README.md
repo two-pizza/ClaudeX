@@ -25,6 +25,7 @@ By default the menu bar shows the busiest window of each service and the ring th
 
 When a provider cannot be refreshed, its last numbers stay on screen with an orange
 **Stale · last update N min ago** line and the reason, and the widget marks it `stale`.
+The widget also marks numbers older than 30 minutes, for example when the app is not running.
 The other provider is unaffected, and an "Updated" footer then says when the newest
 numbers arrived.
 All refresh sources respect a separate schedule for each provider. Claude is polled
@@ -63,6 +64,7 @@ cd ClaudeX
 
 No Xcode, no dependencies - a single `swiftc` invocation from Command Line Tools.
 The app lands in `~/Applications` and starts immediately.
+It does not replace an installed Xcode build that has the widget, unless you add `--replace-widget`.
 This builds the menu bar app; the desktop widget needs Xcode (see below).
 
 ### First launch
@@ -144,6 +146,9 @@ swift test
 
 The tests use isolated UserDefaults suites, a controllable clock, fake providers,
 and URLProtocol responses. They never read CLI credentials or call usage endpoints.
+`build.sh --install` and `release.sh` are tested in temporary folders with stub tools.
+The tests need Xcode; with Command Line Tools selected, prefix the command with
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 
 ## Troubleshooting
 
@@ -152,7 +157,7 @@ and URLProtocol responses. They never read CLI credentials or call usage endpoin
 ~/Applications/ClaudeX.app/Contents/MacOS/ClaudeX --diagnose
 
 # runtime log
-tail -f ~/Library/Logs/ClaudeX.log
+tail -F ~/Library/Logs/ClaudeX.log   # over 1 MB it moves to ClaudeX.log.1
 ```
 
 `--diagnose` respects the same saved pause and minimum interval as the app.
@@ -163,6 +168,7 @@ rate limiting.
 |---|---|
 | `—` in the menu bar | first fetch failed; it retries automatically |
 | "not logged in" | run `claude` (or `codex`) once and authenticate |
+| "Keychain error N" | `/usr/bin/security` failed; the login keychain is often locked - unlock it in Keychain Access |
 | "Token rejected" | same - the CLI refreshes its token on next run |
 | "Rate limited" | the usage endpoint throttled us; the panel shows when another attempt is allowed |
 

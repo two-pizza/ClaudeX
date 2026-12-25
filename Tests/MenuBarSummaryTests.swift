@@ -62,4 +62,31 @@ final class MenuBarSummaryTests: XCTestCase {
         let snap = CombinedSnapshot(providers: [provider("claude", [row("All models", 60)])], fetchedAt: Date())
         XCTAssertEqual(MenuBarSummary.make(snapshot: snap, mode: .mostUsed, ring: .codex).ringPercent, 60)
     }
+
+    func testPercentIsRoundedTheSameEverywhere() {
+        for (percent, text) in [(99.6, "100%"), (89.5, "90%"), (74.9, "75%"), (0, "0%")] {
+            XCTAssertEqual(PercentText.make(percent), text)
+            let snap = CombinedSnapshot(providers: [provider("claude", [row("All models", percent)])], fetchedAt: Date())
+            XCTAssertEqual(MenuBarSummary.make(snapshot: snap, mode: .mostUsed, ring: .all).parts, [text])
+        }
+    }
+
+    func testWidgetMarksOldNumbersStaleWithoutAnError() {
+        let written = Date(timeIntervalSince1970: 1_800_000_000)
+        var claude = provider("claude", [row("All models", 60)])
+        claude.fetchedAt = written.addingTimeInterval(-600)
+        let codex = provider("codex", [row("Weekly", 20)])   // an old snapshot: no time of its own
+        let payload = SharedStore.Payload(snapshot: CombinedSnapshot(providers: [claude, codex], fetchedAt: written),
+                                          errors: [:], writtenAt: written)
+        XCTAssertFalse(payload.isStale(claude, at: written))
+        XCTAssertFalse(payload.isStale(claude, at: written.addingTimeInterval(1199)))
+        XCTAssertTrue(payload.isStale(claude, at: written.addingTimeInterval(1200)))
+        XCTAssertFalse(payload.isStale(codex, at: written.addingTimeInterval(1200)))
+        XCTAssertTrue(payload.isStale(codex, at: written.addingTimeInterval(1800)))
+        XCTAssertEqual(payload.redrawDates(from: written),
+                       [written, written.addingTimeInterval(1200), written.addingTimeInterval(1800)])
+        var failed = payload
+        failed.errors = ["claude": "Server returned 500"]
+        XCTAssertTrue(failed.isStale(claude, at: written))
+    }
 }

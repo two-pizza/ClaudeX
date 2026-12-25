@@ -23,6 +23,9 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var intervalSummaryItem: NSMenuItem?
     private var availableUpdateItem: NSMenuItem?
     private var updateTimer: Timer?
+    private let updateMemory = UpdateMemory(defaults: .standard)
+    /// Settings that make sense only with Codex; it may be installed later.
+    private var codexOnlyItems: [NSMenuItem] = []
     private lazy var updateChecker: UpdateChecker = {
         let version = currentVersion
         let checker = UpdateChecker { completion in UpdateCheck.fetch(current: version, completion: completion) }
@@ -38,7 +41,6 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         static let interval = "refreshIntervalSeconds"
         static let compact  = "compactStatusBar"
         static let codex    = "showCodex"
-        static let lastUpdateCheck = "lastUpdateCheck"
         static let menuBarWindow = "menuBarWindow"
         static let ringSource = "ringSource"
         static let ignored = "ignoredModelWindows"
@@ -115,7 +117,8 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         publishToWidget()
         restartTimer()
 
-        // Quiet daily check; the hourly tick only decides whether a day has passed.
+        // Quiet daily check; the hourly tick decides whether a day has passed since
+        // GitHub last answered, so a failed check is repeated within the hour.
         checkForUpdatesIfDue()
         let updateTimer = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
             self?.checkForUpdatesIfDue()
@@ -176,8 +179,8 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             state = ButtonState(percent: nil, level: .normal, title: errors.isEmpty ? "" : " —",
                                 toolTip: details, appearance: appearance)
         } else {
-            let summary = MenuBarSummary.make(snapshot: snapshot, mode: menuBarWindow, ring: ringSource,
-                                             ignored: ignoredWindows)
+            let summary = MenuBarSummary.make(snapshot: coordinator.menuBarSnapshot, mode: menuBarWindow,
+                                             ring: ringSource, ignored: ignoredWindows)
             state = ButtonState(percent: summary.ringPercent, level: summary.ringLevel,
                                 title: isCompact ? "" : " " + summary.parts.joined(separator: " · "),
                                 toolTip: summary.toolTip + (details.isEmpty ? "" : "\n" + details),
@@ -281,6 +284,7 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         availableItem.isHidden = true
         menu.addItem(availableItem)
         self.availableUpdateItem = availableItem
+        if let version = updateMemory.availableVersion(current: currentVersion) { showAvailableUpdate(version) }
 
         // Everything that is set once lives one level down, so the menu
         // itself stays at the numbers plus three items.
@@ -318,30 +322,27 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showsItem.submenu = showsMenu
         settings.addItem(showsItem)
 
-        if CodexProvider.isInstalled {
-            let ringItem = NSMenuItem(title: ItemTitle.ring, action: nil, keyEquivalent: "")
-            let ringMenu = NSMenu()
-            for (title, source) in Self.ringChoices {
-                let item = NSMenuItem(title: title, action: #selector(setRingSource(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = source.rawValue
-                ringMenu.addItem(item)
-            }
-            ringItem.submenu = ringMenu
-            settings.addItem(ringItem)
+        let ringItem = NSMenuItem(title: ItemTitle.ring, action: nil, keyEquivalent: "")
+        let ringMenu = NSMenu()
+        for (title, source) in Self.ringChoices {
+            let item = NSMenuItem(title: title, action: #selector(setRingSource(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = source.rawValue
+            ringMenu.addItem(item)
         }
+        ringItem.submenu = ringMenu
+        settings.addItem(ringItem)
 
         let compactItem = NSMenuItem(title: ItemTitle.compact,
                                      action: #selector(toggleCompact), keyEquivalent: "")
         compactItem.target = self
         settings.addItem(compactItem)
 
-        if CodexProvider.isInstalled {
-            let codexItem = NSMenuItem(title: ItemTitle.codex,
-                                       action: #selector(toggleCodex), keyEquivalent: "")
-            codexItem.target = self
-            settings.addItem(codexItem)
-        }
+        let codexItem = NSMenuItem(title: ItemTitle.codex,
+                                   action: #selector(toggleCodex), keyEquivalent: "")
+        codexItem.target = self
+        settings.addItem(codexItem)
+        codexOnlyItems = [ringItem, codexItem]
 
         let loginItem = NSMenuItem(title: ItemTitle.login,
                                    action: #selector(toggleLoginItem), keyEquivalent: "")
@@ -374,6 +375,8 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard menu === statusItem.menu else { return }
         updateIgnoreItems(in: menu)
+        let codexInstalled = CodexProvider.isInstalled
+        codexOnlyItems.forEach { $0.isHidden = !codexInstalled }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -555,28 +558,28 @@ final class StatusController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func checkForUpdatesIfDue() {
-        let last = UserDefaults.standard.object(forKey: Defaults.lastUpdateCheck) as? Date
-        // A date in the future (clock set back) counts as due.
-        if let last, last <= Date(), Date().timeIntervalSince(last) < UpdateCheck.interval { return }
-        UserDefaults.standard.set(Date(), forKey: Defaults.lastUpdateCheck)
+        guard updateMemory.isDue(at: Date()) else { return }
         updateChecker.check(manual: false)
     }
 
     @objc private func checkForUpdatesFromMenu() {
-        UserDefaults.standard.set(Date(), forKey: Defaults.lastUpdateCheck)
         updateChecker.check(manual: true)
     }
 
     /// A newer release gets its own top-level item; a failed check leaves
     /// the menu as it was.
     private func showUpdateResult(_ outcome: UpdateCheck.Outcome) {
+        updateMemory.record(outcome, at: Date())
         switch outcome {
-        case .available(let release):
-            availableUpdateItem?.title = "Update Available: \(release.version)…"
-            availableUpdateItem?.isHidden = false
+        case .available(let release): showAvailableUpdate(release.version)
         case .upToDate: availableUpdateItem?.isHidden = true
         case .failed(let reason): Log.write("update check: \(reason)")
         }
+    }
+
+    private func showAvailableUpdate(_ version: String) {
+        availableUpdateItem?.title = "Update Available: \(version)…"
+        availableUpdateItem?.isHidden = false
     }
 
     private func presentUpdateResult(_ outcome: UpdateCheck.Outcome) {

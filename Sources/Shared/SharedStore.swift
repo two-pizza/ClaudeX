@@ -36,6 +36,24 @@ enum SharedStore {
 
         /// True when every provider failed and nothing usable came back.
         var isEmpty: Bool { snapshot.providers.isEmpty }
+
+        /// Two widget timeline steps, and twice the longest refresh interval.
+        static let staleAfter: TimeInterval = 30 * 60
+
+        /// When the provider's numbers become too old to pass for current,
+        /// even with no error recorded: a closed app reports none.
+        func staleDate(_ provider: ProviderUsage) -> Date {
+            (provider.fetchedAt ?? writtenAt).addingTimeInterval(Self.staleAfter)
+        }
+
+        func isStale(_ provider: ProviderUsage, at date: Date) -> Bool {
+            errors[provider.id] != nil || date >= staleDate(provider)
+        }
+
+        /// When the widget must redraw: now, and as each provider turns stale.
+        func redrawDates(from now: Date) -> [Date] {
+            [now] + Set(snapshot.providers.map(staleDate)).filter { $0 > now }.sorted()
+        }
     }
 
     private static var containerURL: URL? {

@@ -16,12 +16,13 @@ struct UsageProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<UsageEntry>) -> Void) {
-        let entry = UsageEntry(date: Date(), payload: SharedStore.read())
+        let now = Date()
+        let payload = SharedStore.read()
         // Ask to be woken in 15 minutes. If the app is alive it will have
-        // reloaded us long before that; if it is not, the numbers are stale
-        // anyway and the view says so.
-        let next = Date().addingTimeInterval(15 * 60)
-        completion(Timeline(entries: [entry], policy: .after(next)))
+        // reloaded us long before that; if it is not, the later entries mark
+        // the numbers stale on time even when the wake-up is late.
+        let entries = (payload?.redrawDates(from: now) ?? [now]).map { UsageEntry(date: $0, payload: payload) }
+        completion(Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60))))
     }
 }
 

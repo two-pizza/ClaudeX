@@ -76,7 +76,7 @@ enum UpdateCheck {
                                                        : .upToDate(current: current)
     }
 
-    static func fetch(current: String, session: URLSession = .shared,
+    static func fetch(current: String, session: URLSession = HTTPClient.session,
                       completion: @escaping (Outcome) -> Void) {
         var request = URLRequest(url: latestURL, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
@@ -111,6 +111,35 @@ enum UpdateCheck {
             numbers.append(number)
         }
         return numbers
+    }
+}
+
+/// What survives between checks: when GitHub last answered and the newer
+/// version it named, so a restart does not hide a known update for a day.
+struct UpdateMemory {
+    private static let lastAnswer = "lastUpdateCheck"
+    private static let version = "availableUpdateVersion"
+    let defaults: UserDefaults
+
+    /// A date in the future (clock set back) counts as due.
+    func isDue(at now: Date) -> Bool {
+        guard let last = defaults.object(forKey: Self.lastAnswer) as? Date, last <= now else { return true }
+        return now.timeIntervalSince(last) >= UpdateCheck.interval
+    }
+
+    /// A failed check changes nothing: it stays due for the next hourly tick.
+    func record(_ outcome: UpdateCheck.Outcome, at now: Date) {
+        switch outcome {
+        case .failed: return
+        case .available(let release): defaults.set(release.version, forKey: Self.version)
+        case .upToDate: defaults.removeObject(forKey: Self.version)
+        }
+        defaults.set(now, forKey: Self.lastAnswer)
+    }
+
+    /// The remembered version, unless it has been installed since.
+    func availableVersion(current: String) -> String? {
+        defaults.string(forKey: Self.version).flatMap { UpdateCheck.isNewer($0, than: current) ? $0 : nil }
     }
 }
 
