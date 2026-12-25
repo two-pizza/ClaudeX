@@ -42,23 +42,41 @@ enum Keychain {
     /// the item's ACL binds to the calling binary, and our ad-hoc signature changes
     /// on every rebuild - macOS would re-prompt after each build. /usr/bin/security
     /// has a stable signature, so "Always Allow" is granted once.
-    static func readCredentials() throws -> ClaudeCredentials {
+    ///
+    /// Blocks until the user answers a macOS permission dialog, so never call
+    /// it on the main thread. The timeout leaves time to type a password.
+    static func readCredentials(
+        tool: URL = URL(fileURLWithPath: "/usr/bin/security"),
+        timeout: TimeInterval = 120) throws -> ClaudeCredentials {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        process.executableURL = tool
         process.arguments = ["find-generic-password", "-s", "Claude Code-credentials", "-w"]
 
-        let out = Pipe(), err = Pipe()
+        let out = Pipe()
         process.standardOutput = out
-        process.standardError = err
+        process.standardError = FileHandle.nullDevice
 
-        do { try process.run() } catch { throw UsageError.notLoggedIn("Claude Code") }
+        do { try process.run() } catch { throw UsageError.keychainFailed(-1) }
 
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        var data = Data()
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            data = out.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            finished.signal()
+        }
+        guard finished.wait(timeout: .now() + timeout) == .success else {
+            process.terminate()
+            throw UsageError.keychainTimeout
+        }
 
-        guard process.terminationStatus == 0 else {
-            throw process.terminationStatus == 128 ? UsageError.keychainDenied
-                                                   : UsageError.notLoggedIn("Claude Code")
+        // `security` exits with the low byte of the OSStatus:
+        // errSecItemNotFound (-25300) is 44, userCanceledErr (-128) is 128.
+        switch process.terminationStatus {
+        case 0: break
+        case 44: throw UsageError.notLoggedIn("Claude Code")
+        case 128: throw UsageError.keychainDenied
+        case let code: throw UsageError.keychainFailed(code)
         }
 
         struct Envelope: Decodable {

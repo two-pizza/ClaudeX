@@ -146,4 +146,23 @@ final class HTTPClientTests: XCTestCase {
         XCTAssertFalse(c.hasRequestsInFlight)
         XCTAssertNotNil(c.errors["claude"])
     }
+
+    // The shared session wrote the Authorization header into Cache.db.
+    func testRequestsWithTokensUseASessionWithoutADiskCache() {
+        XCTAssertNil(HTTPClient.session.configuration.urlCache)
+        XCTAssertFalse(HTTPClient.session === URLSession.shared)
+    }
+
+    func testOldRequestCacheIsRemovedAndOtherFilesStay() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ClaudeXCache-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent("fsCachedData"),
+                                                withIntermediateDirectories: true)
+        for name in ["Cache.db", "Cache.db-wal", "Cache.db-shm", "fsCachedData/body", "other"] {
+            try Data("x".utf8).write(to: directory.appendingPathComponent(name))
+        }
+        HTTPClient.removeStoredRequests(in: directory)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), ["other"])
+        HTTPClient.removeStoredRequests(in: directory.appendingPathComponent("missing"))
+    }
 }

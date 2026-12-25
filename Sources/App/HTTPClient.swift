@@ -30,8 +30,30 @@ enum RetryAfter {
 enum HTTPClient {
     typealias RetryScheduler = (TimeInterval, @escaping () -> Void) -> Void
 
+    /// Never URLSession.shared: it stores every request, Authorization header
+    /// included, in ~/Library/Caches/<bundle id>/Cache.db, and
+    /// reloadIgnoringLocalCacheData only skips reading that cache.
+    static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
+    /// Deletes the request cache left on disk by versions up to 1.3.5; it
+    /// holds access tokens in plain text. Only URLCache's own files go.
+    static func removeStoredRequests(
+        in directory: URL? = Bundle.main.bundleIdentifier.flatMap { id in
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+                .appendingPathComponent(id, isDirectory: true)
+        }) {
+        guard let directory else { return }
+        for name in ["Cache.db", "Cache.db-wal", "Cache.db-shm", "fsCachedData"] {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
     static func get(_ request: URLRequest, attempt: Int = 1,
-                    session: URLSession = .shared,
+                    session: URLSession = HTTPClient.session,
                     now: @escaping () -> Date = Date.init,
                     scheduleRetry: @escaping RetryScheduler = { delay, work in
                         DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: work)

@@ -269,4 +269,18 @@ final class IgnoredWindowsTests: XCTestCase {
         XCTAssertTrue(items.contains(.note("Codex left out of the ring until reset")))
         XCTAssertFalse(items.contains(.note("Current session ignored in menu bar until reset")))
     }
+
+    func testRingNeverGoesEmptyBecauseTheOtherProviderLeft() {
+        // Codex was left out of the ring, then Claude was hidden or lost its windows.
+        let codex = codexOut.providers[1]
+        for providers in [[codex], [claude([]), codex]] {
+            let snap = CombinedSnapshot(providers: providers, fetchedAt: Date())
+            let s = MenuBarSummary.make(snapshot: snap, mode: .mostUsed, ring: .all, ignored: [codexKey])
+            XCTAssertEqual(s.ringPercent, 100)
+            XCTAssertEqual(s.ringLevel, .critical)
+            XCTAssertFalse(s.toolTip.contains("left out of the ring"))
+            let panel = UsagePanelContent.make(snapshot: snap, errors: [:], statuses: [:], now: Date(), ignored: [codexKey])
+            XCTAssertFalse(panel.contains(.note("Codex left out of the ring until reset")))
+        }
+    }
 }

@@ -27,7 +27,7 @@ enum UsagePanelContent {
                 for row in provider.rows where row.isExhaustedModelWindow && provider.isIgnored(row, ignored) {
                     items.append(.note("\(row.title) ignored in menu bar until reset"))
                 }
-                if provider.isLeftOutOfRing(ignored) {
+                if !snapshot.ringProviders(ignoring: ignored).contains(where: { $0.id == id }) {
                     items.append(.note("\(provider.title) left out of the ring until reset"))
                 }
                 if errors[id] != nil {
@@ -58,7 +58,7 @@ enum UsagePanelContent {
     }
 
     static func relativeStamp(_ date: Date, now: Date) -> String {
-        let seconds = Int(now.timeIntervalSince(date))
+        let seconds = SafeInt.make(now.timeIntervalSince(date))
         switch seconds {
         case ..<60: return "just now"
         case ..<3600: return "\(seconds / 60) min ago"

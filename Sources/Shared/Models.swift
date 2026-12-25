@@ -1,5 +1,19 @@
 import Foundation
 
+/// Server numbers are not trusted to fit an Int: Int(1e30) traps.
+enum SafeInt {
+    static func make(_ value: Double) -> Int {
+        guard !value.isNaN else { return 0 }
+        return Int(min(max(value, -1e15), 1e15))
+    }
+}
+
+/// The one way a percent is written: the menu bar, the panel and the widget
+/// must not disagree by one.
+enum PercentText {
+    static func make(_ percent: Double) -> String { String(format: "%.0f%%", percent) }
+}
+
 /// One limit bar: a usage window with its reset time.
 struct UsageRow: Codable, Hashable {
     let title: String
@@ -12,8 +26,8 @@ struct UsageRow: Codable, Hashable {
     /// The model this window limits ("Fable"), nil otherwise. Optional
     /// fields below keep snapshots written by older versions decodable.
     var model: String? = nil
-    /// The server's limit kind; set only for rows from the full limits[]
-    /// list, so its presence means "this answer lists every window".
+    /// The server's limit kind. Rows of the Claude fallback carry it too; an
+    /// answer that may miss windows is marked by ProviderUsage.isPartial.
     var kind: String? = nil
     /// A window that stops every model: the plain session or All models.
     /// nil for model and surface windows, unknown kinds and old snapshots.
@@ -45,7 +59,7 @@ enum IgnoredWindows {
 
     static func key(provider: String, row: UsageRow) -> String? {
         guard row.isIgnorable else { return nil }
-        let reset = row.resetsAt.map { String(Int($0.timeIntervalSince1970)) } ?? "-"
+        let reset = row.resetsAt.map { String(SafeInt.make($0.timeIntervalSince1970)) } ?? "-"
         return [provider, row.kind ?? "-", row.ignoreName, reset].joined(separator: "|")
     }
 
@@ -66,15 +80,19 @@ enum IgnoredWindows {
     }
 
     /// Drops this provider's keys that no longer name a window. Call it only
-    /// with a provider's fresh successful answer, and only a full limits[]
-    /// answer (rows with a kind) confirms anything: the fallback windows say
-    /// nothing about models. Other providers' keys are left alone.
+    /// with a provider's fresh successful answer. A full answer confirms every
+    /// window; a partial one says nothing about the windows it does not list,
+    /// so their keys stay. Other providers' keys are left alone.
     static func prune(_ keys: Set<String>, freshAnswer provider: ProviderUsage) -> Set<String> {
         guard provider.rows.contains(where: { $0.kind != nil }) else { return keys }
         return keys.filter { key in
             let parts = key.split(separator: "|", omittingEmptySubsequences: false)
             guard parts.count == 4 else { return false }
             guard parts[0] == provider.id else { return true }
+            if provider.isPartial == true,
+               !provider.rows.contains(where: { ($0.kind ?? "-") == parts[1] && $0.ignoreName == parts[2] }) {
+                return true
+            }
             return provider.rows.contains { matches(key, provider: provider.id, row: $0) }
         }
     }
@@ -92,6 +110,9 @@ struct ProviderUsage: Codable, Hashable {
     /// never says "just now" over data it did not get. Optional so a snapshot
     /// written by 1.2.1 still decodes in the widget.
     var fetchedAt: Date? = nil
+    /// True when the answer may not list every window: the Claude fallback
+    /// without limits[], or limits[] with an entry this version cannot read.
+    var isPartial: Bool? = nil
 
     var hottestPercent: Double { rows.map(\.percent).max() ?? 0 }
 }
@@ -171,11 +192,11 @@ struct MenuBarSummary: Equatable {
                      ignored: Set<String> = []) -> MenuBarSummary {
         let providers = snapshot.providers
         let parts = providers.map { provider in
-            provider.shownRow(mode, ignoring: ignored).map { String(format: "%.0f%%", $0.percent) } ?? "—"
+            provider.shownRow(mode, ignoring: ignored).map { PercentText.make($0.percent) } ?? "—"
         }
         // A ring source whose provider is hidden or missing falls back to all;
-        // providers left out of the ring until reset never count.
-        let counted = providers.filter { !$0.isLeftOutOfRing(ignored) }
+        // providers left out of the ring until reset do not count.
+        let counted = snapshot.ringProviders(ignoring: ignored)
         let selected = counted.filter { ring == .all || $0.id == ring.rawValue }
         let ringProviders = selected.isEmpty ? counted : selected
         let ringPercent = ringProviders.compactMap { $0.shownRow(mode, ignoring: ignored)?.percent }.max()
@@ -188,13 +209,13 @@ struct MenuBarSummary: Equatable {
             guard !provider.rows.isEmpty else { return "\(provider.title): no data" }
             let shown = provider.shownRow(mode, ignoring: ignored)
             let windows = provider.rows.map { row in
-                "\(row.title) " + String(format: "%.0f%%", row.percent)
+                "\(row.title) " + PercentText.make(row.percent)
                     + (row == shown ? " (shown)"
                        : row.isExhaustedModelWindow && provider.isIgnored(row, ignored) ? " (ignored)"
                        : ringLevel > shownLevel && row.isShared == true && UsageLevel(percent: row.percent) == ringLevel
                          && ringProviders.contains(where: { $0.id == provider.id }) ? " (ring color)" : "")
             }.joined(separator: " · ")
-                + (provider.isLeftOutOfRing(ignored) ? " - left out of the ring" : "")
+                + (counted.contains(where: { $0.id == provider.id }) ? "" : " - left out of the ring")
             let noSession = mode == .sessionPreferred && !provider.rows.contains(where: \.isSession)
             return "\(provider.title): \(windows)" + (noSession ? " - no session window" : "")
         }
@@ -210,10 +231,10 @@ enum CodexWindowName {
         switch seconds {
         case ...0:              return "Window"
         case ...(6 * 3600):     return "Current session"
-        case ..<86400:          return "\(Int((seconds / 3600).rounded()))-hour window"
+        case ..<86400:          return "\(SafeInt.make((seconds / 3600).rounded()))-hour window"
         case (86400 * 6)...(86400 * 8): return "Weekly"
         case (86400 * 25)...(86400 * 35): return "Monthly"
-        default:                return "\(Int(days.rounded()))-day window"
+        default:                return "\(SafeInt.make(days.rounded()))-day window"
         }
     }
     static func isSession(seconds: Double) -> Bool { seconds > 0 && seconds <= 6 * 3600 }
@@ -236,8 +257,8 @@ enum ResetText {
         guard let resetsAt = row.resetsAt else { return nil }
         let seconds = max(0, resetsAt.timeIntervalSince(now))
         if row.isSession {
-            let hours = Int(seconds) / 3600
-            let minutes = (Int(seconds) % 3600) / 60
+            let hours = SafeInt.make(seconds) / 3600
+            let minutes = (SafeInt.make(seconds) % 3600) / 60
             return hours > 0 ? "resets in \(hours) h \(minutes) min" : "resets in \(minutes) min"
         }
         var calendar = Calendar(identifier: .gregorian)
@@ -259,6 +280,14 @@ struct CombinedSnapshot: Codable, Hashable {
 
     var headlinePercent: Double { providers.map(\.hottestPercent).max() ?? 0 }
 
+    /// The providers the ring may show: all but those left out until reset.
+    /// If nobody else has a number - the other provider was hidden or lost its
+    /// data after the click - everyone counts: a true 100% beats "no data".
+    func ringProviders(ignoring ignored: Set<String>) -> [ProviderUsage] {
+        let staying = providers.filter { !$0.isLeftOutOfRing(ignored) }
+        return staying.contains { !$0.rows.isEmpty } ? staying : providers
+    }
+
     /// Leaving a provider out of the ring makes sense only while another
     /// provider stays in it with a number; otherwise the ring reads "no data".
     func canLeaveRing(_ id: String, mode: MenuBarWindow, ignored: Set<String>) -> Bool {
@@ -278,6 +307,8 @@ struct CombinedSnapshot: Codable, Hashable {
 enum UsageError: LocalizedError {
     case notLoggedIn(String)
     case keychainDenied
+    case keychainTimeout
+    case keychainFailed(Int32)
     case malformedAuth
     case unauthorized(String)
     case http(Int)
@@ -289,6 +320,8 @@ enum UsageError: LocalizedError {
         switch self {
         case .notLoggedIn(let tool): return "\(tool) is not logged in"
         case .keychainDenied:        return "Keychain access denied - allow it in the dialog"
+        case .keychainTimeout:       return "Keychain timed out - allow it in the dialog"
+        case .keychainFailed(let c): return "Keychain error \(c)"
         case .malformedAuth:         return "Could not parse stored credentials"
         case .unauthorized(let fix): return "Token rejected - \(fix)"
         case .http(let code):        return "Server returned \(code)"

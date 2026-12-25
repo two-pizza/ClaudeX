@@ -24,6 +24,9 @@ if CommandLine.arguments.contains("--test-login-item") {
     exit(0)
 }
 
+// Before any request: nothing may still have the old cache open.
+HTTPClient.removeStoredRequests()
+
 // Diagnostic mode uses the same persisted gates as the menu bar app.
 if CommandLine.arguments.contains("--diagnose") {
     // The App Group is easy to break silently: a wrong team id yields a
